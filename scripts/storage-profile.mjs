@@ -43,9 +43,6 @@ export function testStorageEnvironment(root) {
     TUNEFORGE_DATA_DIR: root,
     TUNEFORGE_SYNC_TRANSPORT_DATA_DIR: path.join(root, "sync-transport"),
     XDG_CACHE_HOME: cache,
-    TORCH_HOME: path.join(cache, "torch"),
-    HF_HOME: path.join(cache, "huggingface"),
-    TUNEFORGE_LYRICS_CACHE_DIR: path.join(cache, "whisper"),
   };
 }
 

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import importlib.util
 from collections.abc import Callable
-from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, cast
@@ -20,10 +19,16 @@ from app.engines.analysis import (
     analyze_track,
 )
 from app.utils.model_cache import (
+    MODEL_CATALOG,
     ExpectedModelFile,
     InvalidModelFile,
+    ModelAcquisitionError,
+    ModelArtifact,
+    expected_model_files,
+    install_model_files,
     invalid_model_files,
-    torch_checkpoint_dir,
+    model_cache_root,
+    verified_model_file,
 )
 
 BEAT_THIS_CHECKPOINT = "small0"
@@ -36,21 +41,9 @@ SUPPORTED_BEATS_PER_BAR = frozenset({3, 4, 6})
 File2BeatsCallable = Callable[[str], tuple[Any, Any]]
 
 
-@dataclass(frozen=True)
-class BeatThisCheckpointSpec:
-    file_name: str
-    sha256: str
-    size: int
-
-
 BEAT_THIS_CHECKPOINT_SPECS = {
-    BEAT_THIS_CHECKPOINT: BeatThisCheckpointSpec(
-        file_name="beat_this-small0.ckpt",
-        sha256="6074be2c4d490c5f6101fcc374a1ec72ae93456e23bb6019783b849f5dc7d47b",
-        size=8_451_101,
-    )
+    name: ModelArtifact.from_catalog(entry) for name, entry in MODEL_CATALOG["beat_this"].items()
 }
-
 
 class BeatThisRuntimeError(RuntimeError):
     pass
@@ -67,9 +60,7 @@ def beat_this_checkpoint_cache_path(
     *,
     checkpoint_dir: Path | None = None,
 ) -> Path:
-    spec = BEAT_THIS_CHECKPOINT_SPECS.get(checkpoint)
-    file_name = spec.file_name if spec else f"beat_this-{checkpoint}.ckpt"
-    return (checkpoint_dir or torch_checkpoint_dir()) / file_name
+    return expected_beat_this_checkpoint_file(checkpoint, checkpoint_dir=checkpoint_dir).path
 
 
 def expected_beat_this_checkpoint_file(
@@ -78,15 +69,10 @@ def expected_beat_this_checkpoint_file(
     checkpoint_dir: Path | None = None,
 ) -> ExpectedModelFile:
     spec = BEAT_THIS_CHECKPOINT_SPECS.get(checkpoint)
-    path = beat_this_checkpoint_cache_path(checkpoint, checkpoint_dir=checkpoint_dir)
     if spec is None:
-        return ExpectedModelFile(label=f"beat-this {checkpoint}", path=path, size=-1, sha256="")
-    return ExpectedModelFile(
-        label=f"beat-this {checkpoint}",
-        path=path,
-        size=spec.size,
-        sha256=spec.sha256,
-    )
+        root = checkpoint_dir or model_cache_root() / "beat-this"
+        return ExpectedModelFile(f"beat-this {checkpoint}", root / "unsupported", -1, "")
+    return expected_model_files("beat-this", (spec,), family_root=checkpoint_dir)[0]
 
 
 def invalid_beat_this_checkpoint_cache_files(
@@ -185,11 +171,19 @@ def _get_file2beats(*, checkpoint: str = BEAT_THIS_CHECKPOINT) -> File2BeatsCall
             "Advanced Beat Analysis requires the optional beat-this package."
         ) from exc
 
+    spec = BEAT_THIS_CHECKPOINT_SPECS.get(checkpoint)
+    if spec is None:
+        raise BeatThisRuntimeError("Unsupported Beat This checkpoint.")
     try:
-        return cast(
-            File2BeatsCallable,
-            File2Beats(checkpoint_path=checkpoint, device="cpu", dbn=False),
-        )
+        expected = install_model_files("beat-this", (spec,))[0]
+        # The pinned runtime loads seekable input via torch.load(weights_only=True).
+        # A held file cannot resolve through the alias or missing-path download branches.
+        with verified_model_file(expected) as source:
+            return cast(File2BeatsCallable, File2Beats(checkpoint_path=source, device="cpu", dbn=False))
+    except ModelAcquisitionError as exc:
+        raise BeatThisRuntimeError(str(exc)) from exc
+    except OSError as exc:
+        raise BeatThisRuntimeError("Check model cache permissions and available disk space, then retry.") from exc
     except Exception as exc:
         raise BeatThisRuntimeError("Advanced Beat Analysis could not load the beat-this model.") from exc
 

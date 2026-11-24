@@ -16,7 +16,7 @@ import pytest
 from app.benchmarks.chord_evaluation import SYNTHETIC_VERSION, _write_synthetic_wav, score_timeline
 from app.engines import crema_onnx
 from app.engines.crema_chords import merge_adjacent_chord_segments
-from app.utils.model_cache import ExpectedModelFile
+from app.utils import model_cache
 
 
 def _state() -> dict[str, Any]:
@@ -61,200 +61,91 @@ class _Response(io.BytesIO):
         self.close()
 
 
-def test_download_streams_verifies_and_atomically_promotes(tmp_path: Path, monkeypatch) -> None:
-    payload = b"verified model"
-    expected = ExpectedModelFile(
-        "fixture", tmp_path / "model.onnx", len(payload), hashlib.sha256(payload).hexdigest()
+def _patch_crema_catalog(monkeypatch):
+    payloads = {crema_onnx.MODEL_FILENAME: b"model", crema_onnx.STATE_FILENAME: b"state"}
+    artifacts = tuple(
+        model_cache.ModelArtifact(
+            name, len(payload), hashlib.sha256(payload).hexdigest(), f"https://example.invalid/{name}"
+        )
+        for name, payload in payloads.items()
     )
-    monkeypatch.setattr(crema_onnx.urllib.request, "urlopen", lambda *_args, **_kwargs: _Response(payload))
-
-    crema_onnx._download_file("https://example.invalid/model", expected)
-
-    assert expected.path.read_bytes() == payload
-    assert list(tmp_path.glob("*.tmp")) == []
+    monkeypatch.setattr(crema_onnx, "CREMA_ARTIFACTS", artifacts)
+    return payloads
 
 
-@pytest.mark.parametrize("payload", [b"short", b"wrong size", b"too long for fixture"])
-def test_download_rejects_bad_integrity_and_cleans_partial(tmp_path: Path, monkeypatch, payload: bytes) -> None:
-    expected_payload = b"right size"
-    expected = ExpectedModelFile(
-        "fixture",
-        tmp_path / "model.onnx",
-        len(expected_payload),
-        hashlib.sha256(expected_payload).hexdigest(),
-    )
-    monkeypatch.setattr(crema_onnx.urllib.request, "urlopen", lambda *_args, **_kwargs: _Response(payload))
-
-    with pytest.raises(RuntimeError, match="integrity|expected size"):
-        crema_onnx._download_file("https://example.invalid/model", expected)
-
-    assert not expected.path.exists()
-    assert list(tmp_path.glob("*.tmp")) == []
+def _patch_response(monkeypatch, handler):
+    monkeypatch.setattr(model_cache, "build_opener", lambda *_args: SimpleNamespace(open=handler))
 
 
-def test_download_failure_is_sanitized_and_cleans_partial(tmp_path: Path, monkeypatch) -> None:
-    class PartialResponse(_Response):
-        def read(self, size: int = -1) -> bytes:
-            value = super().read(size)
-            if value:
-                return value
-            raise urllib.error.URLError("private fixture detail")
+def test_crema_download_promotes_pair_atomically_and_reuses_cache_offline(monkeypatch) -> None:
+    payloads = _patch_crema_catalog(monkeypatch)
+    calls = []
 
-    payload = b"partial"
-    expected = ExpectedModelFile(
-        "fixture", tmp_path / "model.onnx", len(payload) + 1, hashlib.sha256(payload).hexdigest()
-    )
-    monkeypatch.setattr(
-        crema_onnx.urllib.request,
-        "urlopen",
-        lambda *_args, **_kwargs: PartialResponse(payload),
-    )
+    def download(url, **_kwargs):
+        name = url.rsplit("/", 1)[-1]
+        calls.append(name)
+        assert all(not item.path.exists() for item in crema_onnx.expected_model_files())
+        return _Response(payloads[name])
 
-    with pytest.raises(RuntimeError, match="seed the verified model cache") as error:
-        crema_onnx._download_file("https://example.invalid/private-name", expected)
+    _patch_response(monkeypatch, download)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = [pool.submit(crema_onnx.ensure_crema_onnx_files) for _ in range(2)]
+        paths = first.result()
+        assert paths == second.result()
+    assert {path.name: path.read_bytes() for path in paths} == payloads
+    assert calls == list(payloads)
+    assert not list(paths[0].parent.parent.glob("*.partial"))
 
-    assert "private-name" not in str(error.value)
-    assert not expected.path.exists()
-    assert list(tmp_path.glob("*.tmp")) == []
+    _patch_response(monkeypatch, lambda *_args, **_kwargs: pytest.fail("verified pair must stay offline"))
+    assert crema_onnx.ensure_crema_onnx_files() == paths
 
 
-def test_failed_download_removes_unchanged_corrupt_destination(tmp_path: Path, monkeypatch) -> None:
-    destination = tmp_path / "model.onnx"
-    destination.write_bytes(b"corrupt")
-    expected = ExpectedModelFile(
-        "fixture", destination, 5, hashlib.sha256(b"model").hexdigest()
-    )
-    monkeypatch.setattr(
-        crema_onnx.urllib.request,
-        "urlopen",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(urllib.error.URLError("offline")),
-    )
+@pytest.mark.parametrize("failure", [b"too short"[:1], b"wrong", b"too large", urllib.error.URLError("private detail")])
+def test_crema_second_file_failure_never_publishes_a_partial_pair(monkeypatch, failure) -> None:
+    payloads = _patch_crema_catalog(monkeypatch)
 
-    with pytest.raises(RuntimeError, match="seed the verified model cache"):
-        crema_onnx._download_file("https://example.invalid/model", expected)
+    def download(url, **_kwargs):
+        if url.endswith(crema_onnx.MODEL_FILENAME):
+            return _Response(payloads[crema_onnx.MODEL_FILENAME])
+        if isinstance(failure, Exception):
+            raise failure
+        return _Response(failure)
 
-    assert not destination.exists()
-
-
-def test_failed_download_preserves_concurrently_promoted_valid_file(tmp_path: Path, monkeypatch) -> None:
-    destination = tmp_path / "model.onnx"
-    destination.write_bytes(b"corrupt")
-    payload = b"model"
-    expected = ExpectedModelFile(
-        "fixture", destination, len(payload), hashlib.sha256(payload).hexdigest()
-    )
-
-    def promote_then_fail(*_args, **_kwargs):
-        temporary = tmp_path / "concurrent.tmp"
-        temporary.write_bytes(payload)
-        temporary.replace(destination)
-        raise urllib.error.URLError("offline")
-
-    monkeypatch.setattr(crema_onnx.urllib.request, "urlopen", promote_then_fail)
-
-    with pytest.raises(RuntimeError, match="seed the verified model cache"):
-        crema_onnx._download_file("https://example.invalid/model", expected)
-
-    assert destination.read_bytes() == payload
-
-
-def test_concurrent_downloads_use_unique_temporary_files(tmp_path: Path, monkeypatch) -> None:
-    payload = b"same verified bytes"
-    expected = ExpectedModelFile(
-        "fixture", tmp_path / "model.onnx", len(payload), hashlib.sha256(payload).hexdigest()
-    )
-    monkeypatch.setattr(
-        crema_onnx.urllib.request,
-        "urlopen",
-        lambda *_args, **_kwargs: _Response(payload),
-    )
-
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        futures = [
-            executor.submit(crema_onnx._download_file, "https://example.invalid/model", expected)
-            for _ in range(2)
-        ]
-        for future in futures:
-            future.result()
-
-    assert expected.path.read_bytes() == payload
-    assert list(tmp_path.glob("*.tmp")) == []
-
-
-def test_verified_cache_is_reused_without_network(tmp_path: Path, monkeypatch) -> None:
-    model = tmp_path / crema_onnx.MODEL_FILENAME
-    state = tmp_path / crema_onnx.STATE_FILENAME
-    model.write_bytes(b"model")
-    state.write_bytes(b"state")
-    expected = (
-        ExpectedModelFile("model", model, 5, hashlib.sha256(b"model").hexdigest()),
-        ExpectedModelFile("state", state, 5, hashlib.sha256(b"state").hexdigest()),
-    )
-    monkeypatch.setattr(crema_onnx, "crema_onnx_cache_dir", lambda: tmp_path)
-    monkeypatch.setattr(crema_onnx, "expected_model_files", lambda root=None: expected)
-    monkeypatch.setattr(
-        crema_onnx.urllib.request,
-        "urlopen",
-        lambda *_args, **_kwargs: pytest.fail("verified cache must remain offline"),
-    )
-
-    assert crema_onnx.ensure_crema_onnx_files() == (model, state)
+    _patch_response(monkeypatch, download)
+    with pytest.raises(RuntimeError, match="verification|Connect and retry") as error:
+        crema_onnx.ensure_crema_onnx_files()
+    assert "private detail" not in str(error.value)
+    assert not crema_onnx.crema_onnx_cache_dir().exists()
+    assert not list(crema_onnx.crema_onnx_cache_dir().parent.glob("*.partial"))
 
 
 def test_verified_offline_import_promotes_both_files(tmp_path: Path, monkeypatch) -> None:
-    source = tmp_path / "download"
-    destination = tmp_path / "cache"
+    payloads = _patch_crema_catalog(monkeypatch)
+    source = tmp_path / "explicit-download"
     source.mkdir()
-    destination.mkdir()
-    payloads = {
-        crema_onnx.MODEL_FILENAME: b"model",
-        crema_onnx.STATE_FILENAME: b"state",
-    }
     for name, payload in payloads.items():
         (source / name).write_bytes(payload)
-
-    def expected(root: Path | None = None) -> tuple[ExpectedModelFile, ...]:
-        target = root or destination
-        return tuple(
-            ExpectedModelFile(name, target / name, len(payload), hashlib.sha256(payload).hexdigest())
-            for name, payload in payloads.items()
-        )
-
-    monkeypatch.setattr(crema_onnx, "crema_onnx_cache_dir", lambda: destination)
-    monkeypatch.setattr(crema_onnx, "expected_model_files", expected)
+    _patch_response(monkeypatch, lambda *_args, **_kwargs: pytest.fail("local import must stay offline"))
 
     crema_onnx.import_crema_onnx_model(source)
 
+    destination = crema_onnx.crema_onnx_cache_dir()
     assert {path.name: path.read_bytes() for path in destination.iterdir()} == payloads
+    assert {path.name: path.read_bytes() for path in source.iterdir()} == payloads
 
 
-def test_failed_offline_import_removes_known_corrupt_cache_files(tmp_path: Path, monkeypatch) -> None:
-    source = tmp_path / "download"
-    destination = tmp_path / "cache"
+def test_failed_offline_import_leaves_no_verified_destination(tmp_path: Path, monkeypatch) -> None:
+    payloads = _patch_crema_catalog(monkeypatch)
+    source = tmp_path / "bad-download"
     source.mkdir()
-    destination.mkdir()
-    payloads = {
-        crema_onnx.MODEL_FILENAME: b"model",
-        crema_onnx.STATE_FILENAME: b"state",
-    }
     for name in payloads:
-        (source / name).write_bytes(b"invalid")
-        (destination / name).write_bytes(b"corrupt")
-
-    def expected(root: Path | None = None) -> tuple[ExpectedModelFile, ...]:
-        target = root or destination
-        return tuple(
-            ExpectedModelFile(name, target / name, len(payload), hashlib.sha256(payload).hexdigest())
-            for name, payload in payloads.items()
-        )
-
-    monkeypatch.setattr(crema_onnx, "crema_onnx_cache_dir", lambda: destination)
-    monkeypatch.setattr(crema_onnx, "expected_model_files", expected)
+        (source / name).write_bytes(b"wrong")
+    _patch_response(monkeypatch, lambda *_args, **_kwargs: pytest.fail("local import must stay offline"))
 
     with pytest.raises(RuntimeError, match="import failed integrity"):
         crema_onnx.import_crema_onnx_model(source)
 
-    assert list(destination.iterdir()) == []
+    assert not crema_onnx.crema_onnx_cache_dir().exists()
 
 
 def test_runtime_state_rejects_wrong_schema(tmp_path: Path) -> None:

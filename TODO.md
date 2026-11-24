@@ -16,6 +16,28 @@ Evaluate the Listra92 lead/rhythm model for guitar refinement using either six-s
 Mega53 Guitar as the parent. Compare listening quality, parent reconstruction and levels, and
 runtime before deciding whether to expose the split.
 
+## Offline model bundles
+
+Standardize the local opt-in `--model-bundle` across macOS, Linux Flatpak, and
+Android. Include the model weights needed for every supported feature on each
+platform, using the selected models or the platform defaults.
+
+Verify every supported feature from a fresh installation with an empty model
+cache and networking disabled. On Android, run track analysis, chord detection,
+lyrics transcription, and stem separation.
+
+Standard release commands omit `--model-bundle`. See the
+[release package policy](THIRD_PARTY_NOTICES.md#release-package-policy).
+
+## Use TuneForge’s FFmpeg builds for tests
+
+Run local and CI tests with TuneForge’s pinned builds of `ffmpeg` and `ffprobe` on
+every supported test platform. Use the same binaries for fixture generation and
+application code so host codec differences cannot change test results.
+
+With a different FFmpeg first on `PATH`, verify that fixture transcoding and the
+M4A vocal stem tests still use the pinned tools.
+
 ## Project navigation integrity checks
 
 Projects with refined drums or vocals reread and hash their parts and parent files

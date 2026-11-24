@@ -8,6 +8,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { cleanAndroidDemucsStaging, prepareAndroidDemucsRuntime } from "./prepare-android-demucs-runtime.mjs";
 import { resolveJava } from "./package-android.mjs";
+import { demucsAndroidAsset, prepareAndroidModelAssets } from "./prepare-android-model-assets.mjs";
 
 function project() {
   const androidDir = fs.mkdtempSync(path.join(os.tmpdir(), "tuneforge-demucs-stage-"));
@@ -140,9 +141,17 @@ public final class DemucsPathCheck {
   } finally { fs.rmSync(temporary, { recursive: true, force: true }); }
 });
 
-test("runtime and APK validation reject coherent substitutions and leaked weights", (t) => {
+test("runtime and APK validation reject coherent substitutions and leaked weights", async (t) => {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "tuneforge-demucs-audit-"));
   t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
+  const demucs = path.join(temporary, "synthetic-demucs");
+  const payload = Buffer.from("abc");
+  fs.writeFileSync(demucs, payload);
+  await prepareAndroidModelAssets({ destinationRoot: path.join(temporary, "descriptor-only"), bundle: false });
+  await prepareAndroidModelAssets({
+    destinationRoot: path.join(temporary, "bundle"), demucsSource: demucs,
+    specs: [{ ...demucsAndroidAsset, size: payload.length, sha256: crypto.createHash("sha256").update(payload).digest("hex") }],
+  });
   const validator = fileURLToPath(new URL("../packaging/demucs-android/validate_runtime.py", import.meta.url));
   const code = `import argparse, io, json, pathlib, ssl, struct, sys, types, urllib.error, zipfile
 from unittest.mock import Mock, patch
@@ -154,7 +163,8 @@ import exact_safetensors
 
 root = pathlib.Path(sys.argv[2])
 model = {**model_asset(), "bundled": False}
-model_manifest = json.dumps({"version": 1, "assets": [model]}).encode()
+model_manifest = (root / "descriptor-only/manifest.json").read_bytes()
+whisper = (root / "descriptor-only/whisper.properties").read_bytes()
 base = {"version": LOCK["version"], "profile": LOCK["profile"]["name"], "variant": LOCK["profile"]["variant"],
         "abi": LOCK["abi"], "python": LOCK["python"], "threads": 4, "interopThreads": 1,
         "blasThreads": 1, "blasParallel": 1, "lockSha256": file_digest(HERE / "runtime-lock.json"),
@@ -252,31 +262,48 @@ rejects(lambda: validate(args), "Required Torch shared-memory manager")
 (root / "runtime.zip").write_bytes(b"corrupt")
 rejects(lambda: validate(args), "Payload hash mismatch")
 
-def check_model_file(leaked, expected_sha=digest(model_manifest)):
+def check_model_file(extras=None, expected_sha=None, staged=model_manifest, whisper_asset=whisper):
     fixture = io.BytesIO()
     with zipfile.ZipFile(fixture, "w") as apk:
-        apk.writestr("assets/models/manifest.json", model_manifest)
-        if leaked:
-            apk.writestr("assets/" + model["relativePath"], b"unexpected weights")
+        apk.writestr("assets/models/manifest.json", staged)
+        if whisper_asset is not None:
+            apk.writestr("assets/models/whisper.properties", whisper_asset)
+        for name, contents in (extras or {}).items():
+            apk.writestr(name, contents)
     with zipfile.ZipFile(fixture) as apk:
-        return validate_models(apk, expected_sha)
+        return validate_models(apk, expected_sha or digest(staged))
 
-assert check_model_file(False) is False
-rejects(lambda: check_model_file(True), "unexpected model files")
-rejects(lambda: check_model_file(False, digest(b"trusted")), "verified staging")
-fake = {**model, "bundled": True, "size": 3, "sha256": digest(b"abc")}
+assert check_model_file() is False
+model_path = "assets/" + model["relativePath"]
+rejects(lambda: check_model_file({model_path: b"unexpected weights"}), "unexpected model files")
+rejects(lambda: check_model_file(expected_sha=digest(b"trusted")), "verified staging")
+rejects(lambda: check_model_file(whisper_asset=None), "Whisper descriptor is missing")
+rejects(lambda: check_model_file(whisper_asset=whisper[:-1]), "descriptor bytes differ")
+rejects(lambda: check_model_file(whisper_asset=whisper.replace(b"sha256=", b"sha257=")), "descriptor bytes differ")
+rejects(lambda: check_model_file({"assets/models/extra.properties": whisper}), "unexpected model files")
+
+record = json.loads(model_manifest)
+record.pop("whisper")
+rejects(lambda: check_model_file(staged=json.dumps(record).encode()), "canonical model catalog")
+record = json.loads(model_manifest)
+record["whisper"]["size"] = float(record["whisper"]["size"])
+rejects(lambda: check_model_file(staged=json.dumps(record).encode()), "canonical model catalog")
+record = json.loads(model_manifest)
+tampered = whisper.replace(b"https://huggingface.co/", b"https://fixture.invalid/")
+record["whisper"]["descriptorSha256"] = digest(tampered)
+record["whisper"]["url"] = record["whisper"]["url"].replace("huggingface.co", "fixture.invalid")
+rejects(lambda: check_model_file(staged=json.dumps(record).encode(), whisper_asset=tampered), "canonical model catalog")
+
+bundle_manifest = (root / "bundle/manifest.json").read_bytes()
+bundle_whisper = (root / "bundle/whisper.properties").read_bytes()
+fake = json.loads(bundle_manifest)["assets"][0]
 with patch("validate_runtime.model_asset", return_value={key: value for key, value in fake.items() if key != "bundled"}):
-    descriptor = json.dumps({"version": 1, "assets": [fake]}).encode()
-    for data, valid in [(b"abc", True), (b"bad", False)]:
-        fixture = io.BytesIO()
-        with zipfile.ZipFile(fixture, "w") as apk:
-            apk.writestr("assets/models/manifest.json", descriptor)
-            apk.writestr("assets/" + fake["relativePath"], data)
-        with zipfile.ZipFile(fixture) as apk:
-            if valid:
-                assert validate_models(apk, digest(descriptor))
-            else:
-                rejects(lambda: validate_models(apk, digest(descriptor)), "bundled model failed size or SHA-256")
+    packaged = (root / "bundle" / fake["relativePath"].removeprefix("models/")).read_bytes()
+    assert check_model_file({model_path: packaged}, staged=bundle_manifest, whisper_asset=bundle_whisper) is True
+    rejects(lambda: check_model_file({model_path: b"bad"}, staged=bundle_manifest),
+            "bundled model failed size or SHA-256")
+    rejects(lambda: check_model_file({model_path: packaged}, staged=bundle_manifest, whisper_asset=None),
+            "Whisper descriptor is missing")
 
 class Interrupted(io.BytesIO):
     def read(self, size=-1):

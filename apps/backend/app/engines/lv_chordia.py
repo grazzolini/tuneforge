@@ -10,39 +10,15 @@ from pathlib import Path
 from typing import Any
 
 from app.engines.chord_labels import chord_label_to_segment
-from app.utils.model_cache import ExpectedModelFile, InvalidModelFile, invalid_model_files
+from app.utils.model_cache import MODEL_CATALOG, ExpectedModelFile, InvalidModelFile, invalid_model_files
 from app.utils.torch_runtime import choose_torch_device
 
 LV_CHORDIA_BACKEND_ID = "lv-chordia-submission"
 LV_CHORDIA_SOURCE_REVISION = "9d7de7bbf45efa6731ec8dc62d35280f141c0702"
 LV_CHORDIA_PACKAGE_VERSION = "1.1.0"
 
-_EXPECTED_CHECKPOINTS = (
-    (
-        "joint_chord_net_ismir_naive_v1.0_reweight(0.0,10.0)_s0.best.sdict",
-        5_746_183,
-        "921b42d5d1cf9ce1c0c0e45a74d409b8066e0acec46058ef74e24ee0fb540761",
-    ),
-    (
-        "joint_chord_net_ismir_naive_v1.0_reweight(0.0,10.0)_s1.best.sdict",
-        5_746_175,
-        "bcb75859e0efa256696cf5da396b320093317b9b1d9560c304f46c25fe1f8b17",
-    ),
-    (
-        "joint_chord_net_ismir_naive_v1.0_reweight(0.0,10.0)_s2.best.sdict",
-        5_746_179,
-        "acddf85c3fff29954c4877021177d72e2cba9f729ce80c1010f054c477bf3f61",
-    ),
-    (
-        "joint_chord_net_ismir_naive_v1.0_reweight(0.0,10.0)_s3.best.sdict",
-        5_746_175,
-        "65d81a3ab73435aaaade586981b4cabdf57b8953d76052703e6968c32ef8421c",
-    ),
-    (
-        "joint_chord_net_ismir_naive_v1.0_reweight(0.0,10.0)_s4.best.sdict",
-        5_746_227,
-        "5ff6b0ec85640e17a09a9b3de68c93fdd45adc24488e8fa9be5715c28d561122",
-    ),
+_EXPECTED_CHECKPOINTS = tuple(
+    (item["name"], item["size"], item["sha256"]) for item in MODEL_CATALOG["lv_chordia"]
 )
 
 _SESSIONS: dict[str, Any] = {}

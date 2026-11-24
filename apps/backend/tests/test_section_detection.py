@@ -280,24 +280,40 @@ def test_clock_mismatch_rejected_before_inference(client, sample_audio_file):
             service.section_inputs(session, project)
 
 
+def _section_asset(monkeypatch, payload):
+    from app.utils import model_cache
+
+    item = model_cache.ModelArtifact(
+        "model.pth", len(payload), sha256(payload).hexdigest(), "https://publisher.invalid/model.pth"
+    )
+    monkeypatch.setattr(section_weights, "_artifacts", lambda: (item,))
+    return section_weights.section_weight_files()[0].path
+
+
+def _section_response(monkeypatch, handler):
+    from types import SimpleNamespace
+
+    from app.utils import model_cache
+
+    monkeypatch.setattr(model_cache, "build_opener", lambda *_args: SimpleNamespace(open=handler))
+
+
 def test_section_weights_atomic_verified_cache_and_offline(tmp_path, monkeypatch):
     body = b"test safe immutable checkpoint"
-    path = tmp_path / "cache" / "model.pth"
-    expected = ExpectedModelFile("fold.pth", path, len(body), sha256(body).hexdigest())
-    monkeypatch.setattr(section_weights, "section_weight_files", lambda: (expected,))
+    path = _section_asset(monkeypatch, body)
     calls = []
-    monkeypatch.setattr(section_weights, "urlopen", lambda url, **kwargs: calls.append(url) or BytesIO(body))
+    _section_response(monkeypatch, lambda url, **kwargs: calls.append(url) or BytesIO(body))
     assert section_weights.preload_section_weights() == (path,)
     assert path.read_bytes() == body
-    monkeypatch.setattr(section_weights, "urlopen", lambda *_args, **_kwargs: pytest.fail("offline cache downloaded"))
+    _section_response(monkeypatch, lambda *_args, **_kwargs: pytest.fail("offline cache downloaded"))
     assert section_weights.preload_section_weights() == (path,)
     assert len(calls) == 1
     path.write_bytes(b"corrupt")
-    monkeypatch.setattr(section_weights, "urlopen", lambda *_args, **_kwargs: BytesIO(b"invalid"))
+    _section_response(monkeypatch, lambda *_args, **_kwargs: BytesIO(b"invalid"))
     with pytest.raises(RuntimeError, match="unavailable"):
         section_weights.preload_section_weights()
     assert path.read_bytes() == b"corrupt"
-    assert not list(path.parent.glob(".download-*"))
+    assert not list(path.parent.parent.glob("*.partial"))
 
 
 def test_section_prewarm_cli_is_explicit(monkeypatch):
@@ -366,19 +382,16 @@ def test_model_configuration_rejects_interpolation_and_objects():
 
 
 def test_first_use_missing_cache_reports_offline_without_partial_publication(tmp_path, monkeypatch):
-    path = tmp_path / "cache" / "model.pth"
-    monkeypatch.setattr(
-        section_weights, "section_weight_files", lambda: (ExpectedModelFile("fold.pth", path, 10, "0" * 64),)
-    )
+    path = _section_asset(monkeypatch, b"synthetic model")
 
     def offline(*args, **kwargs):
         raise OSError("offline")
 
-    monkeypatch.setattr(section_weights, "urlopen", offline)
-    with pytest.raises(RuntimeError, match="connect once"):
+    _section_response(monkeypatch, offline)
+    with pytest.raises(RuntimeError, match="Check your connection"):
         section_weights.preload_section_weights()
     assert not path.exists()
-    assert not list(path.parent.glob(".download-*"))
+    assert not list(path.parent.parent.glob("*.partial"))
 
 
 def test_aac_m4a_uses_existing_pcm_decode_with_verified_frame_count(client, sample_audio_file, monkeypatch):
@@ -839,7 +852,7 @@ def test_engine_uses_cpu_functional_decoder_and_exact_score_transforms_without_s
             assert np.array_equal(inputs.numpy(), np.stack([features] * 4)[None])
             return logits
 
-    monkeypatch.setattr(engine, "_load_model", lambda staging_dir: Model())
+    monkeypatch.setattr(engine, "_load_model", lambda: Model())
 
     def functional(output, cfg):
         assert output.logits_section.device.type == output.logits_function.device.type == "cpu"
@@ -1108,62 +1121,57 @@ def test_weight_prewarm_repairs_matching_symlink_without_changing_target(tmp_pat
     payload = b"verified original bytes"
     target = tmp_path / "original"
     target.write_bytes(payload)
-    path = tmp_path / "cache" / "fold.pth"
-    path.parent.mkdir()
+    path = _section_asset(monkeypatch, payload)
+    path.parent.mkdir(parents=True)
     path.symlink_to(target)
-    expected = ExpectedModelFile("fold.pth", path, len(payload), sha256(payload).hexdigest())
-    monkeypatch.setattr(section_weights, "section_weight_files", lambda: (expected,))
-    monkeypatch.setattr(section_weights, "urlopen", lambda *args, **kwargs: BytesIO(payload))
+    _section_response(monkeypatch, lambda *args, **kwargs: BytesIO(payload))
     assert section_weights.preload_section_weights() == (path,)
     assert not path.is_symlink() and path.read_bytes() == payload
     assert target.read_bytes() == payload
 
 
 @pytest.mark.parametrize("concurrent_symlink", [False, True])
-def test_weight_download_error_accepts_only_verified_regular_concurrent_file(tmp_path, monkeypatch, concurrent_symlink):
+def test_weight_download_error_preserves_external_file_without_trusting_it(tmp_path, monkeypatch, concurrent_symlink):
     payload = b"verified original bytes"
     target = tmp_path / "original"
     target.write_bytes(payload)
-    path = tmp_path / "cache" / "fold.pth"
-    expected = ExpectedModelFile("fold.pth", path, len(payload), sha256(payload).hexdigest())
-    monkeypatch.setattr(section_weights, "section_weight_files", lambda: (expected,))
+    path = _section_asset(monkeypatch, payload)
 
     def raced(*args, **kwargs):
+        path.parent.mkdir()
         if concurrent_symlink:
             path.symlink_to(target)
         else:
             path.write_bytes(payload)
         raise OSError("synthetic download failure")
 
-    monkeypatch.setattr(section_weights, "urlopen", raced)
-    if concurrent_symlink:
-        with pytest.raises(RuntimeError, match="unavailable"):
-            section_weights.preload_section_weights()
-        assert path.is_symlink()
-    else:
+    _section_response(monkeypatch, raced)
+    with pytest.raises(RuntimeError, match="unavailable"):
+        section_weights.preload_section_weights()
+    assert path.is_symlink() is concurrent_symlink
+    if not concurrent_symlink:
         assert section_weights.preload_section_weights() == (path,)
     assert target.read_bytes() == payload
-    assert not list(path.parent.glob(".download-*"))
+    assert not list(path.parent.parent.glob("*.partial"))
 
 
 def test_weight_final_check_rejects_symlink_substitution(tmp_path, monkeypatch):
     payload = b"verified original bytes"
     target = tmp_path / "original"
     target.write_bytes(payload)
-    path = tmp_path / "cache" / "fold.pth"
-    expected = ExpectedModelFile("fold.pth", path, len(payload), sha256(payload).hexdigest())
-    monkeypatch.setattr(section_weights, "section_weight_files", lambda: (expected,))
-    monkeypatch.setattr(section_weights, "urlopen", lambda *args, **kwargs: BytesIO(payload))
+    path = _section_asset(monkeypatch, payload)
+    _section_response(monkeypatch, lambda *args, **kwargs: BytesIO(payload))
     replace = Path.replace
 
     def substituted(candidate, destination):
         result = replace(candidate, destination)
-        destination.unlink()
-        destination.symlink_to(target)
+        model = destination / path.name
+        model.unlink()
+        model.symlink_to(target)
         return result
 
     monkeypatch.setattr(Path, "replace", substituted)
-    with pytest.raises(RuntimeError, match="cache failed byte verification"):
+    with pytest.raises(RuntimeError, match="unavailable"):
         section_weights.preload_section_weights()
     assert path.is_symlink() and target.read_bytes() == payload
 
@@ -1267,7 +1275,7 @@ def test_worker_resource_errors_are_safe_and_do_not_publish_result(tmp_path, mon
 
     monkeypatch.setattr(engine, "infer_sections_in_process", fail)
     with pytest.raises(SystemExit):
-        engine._run_worker(tmp_path, tmp_path)
+        engine._run_worker(tmp_path)
     assert json.loads((tmp_path / "error.json").read_text()) == {"code": "SECTION_MEMORY_FAILED"}
     assert not (tmp_path / "result.json").exists()
 

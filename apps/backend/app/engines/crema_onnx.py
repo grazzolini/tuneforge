@@ -5,30 +5,30 @@ import importlib.metadata
 import json
 import math
 import os
-import shutil
-import urllib.error
-import urllib.request
-import uuid
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import numpy.typing as npt
 
-from app.config import get_settings
 from app.engines.chord_labels import chord_label_to_segment
-from app.utils.model_cache import ExpectedModelFile, InvalidModelFile, invalid_model_files
-
-MODEL_REVISION = "895b249c4ccabaedc0770b12935c2b7b2f60e145"
-MODEL_FILENAME = "crema-0.2.0-opset18.onnx"
-STATE_FILENAME = "crema-0.2.0-runtime-state.json"
-MODEL_SHA256 = "a903f9709821fccebb31d4e93d7d783642faaa90859f45f308c0f9131cc7ca59"
-STATE_SHA256 = "3744bf9ecb47de7194cb9f250fba26678ea347911af32ec4813645d5e033aca2"
-MODEL_SIZE = 2_193_804
-STATE_SIZE = 3_790
-_BASE_URL = (
-    f"https://huggingface.co/grazzolini/tuneforge-models/resolve/{MODEL_REVISION}/crema"
+from app.utils.model_cache import (
+    MODEL_CATALOG,
+    ExpectedModelFile,
+    InvalidModelFile,
+    ModelArtifact,
+    install_model_files,
+    invalid_model_files,
 )
+from app.utils.model_cache import (
+    expected_model_files as expected_artifact_files,
+)
+
+MODEL_REVISION = MODEL_CATALOG["crema"][0]["revision"]
+CREMA_ARTIFACTS = tuple(ModelArtifact.from_catalog(item) for item in MODEL_CATALOG["crema"])
+MODEL_FILENAME, STATE_FILENAME = (item.name for item in CREMA_ARTIFACTS)
+MODEL_SHA256, STATE_SHA256 = (item.sha256 for item in CREMA_ARTIFACTS)
+MODEL_SIZE, STATE_SIZE = (item.size for item in CREMA_ARTIFACTS)
 _CLASSES_SHA256 = "e319b684db4725df87ab52c8c7b6df46508af23077c4b0a7dc662a6cbe6228c1"
 _OUTPUTS = ("Identity:0", "Identity_1:0", "Identity_2:0", "Identity_3:0")
 _OUTPUT_WIDTHS = (170, 12, 13, 13)
@@ -44,14 +44,15 @@ _QUALITY_INTERVALS = {
 
 
 def crema_onnx_cache_dir() -> Path:
-    return get_settings().cache_root / "models" / "crema" / "0.2.0" / MODEL_REVISION
+    return expected_artifact_files("crema", CREMA_ARTIFACTS)[0].path.parent
 
 
 def expected_model_files(root: Path | None = None) -> tuple[ExpectedModelFile, ...]:
-    target = root or crema_onnx_cache_dir()
-    return (
-        ExpectedModelFile("Crema ONNX model", target / MODEL_FILENAME, MODEL_SIZE, MODEL_SHA256),
-        ExpectedModelFile("Crema ONNX runtime state", target / STATE_FILENAME, STATE_SIZE, STATE_SHA256),
+    if root is None:
+        return expected_artifact_files("crema", CREMA_ARTIFACTS)
+    return tuple(
+        ExpectedModelFile(f"Crema {item.name}", root / item.name, item.size, item.sha256)
+        for item in CREMA_ARTIFACTS
     )
 
 
@@ -59,97 +60,18 @@ def invalid_crema_onnx_files(root: Path | None = None) -> tuple[InvalidModelFile
     return invalid_model_files(expected_model_files(root))
 
 
-def import_crema_onnx_model(source: Path) -> None:
-    destination = crema_onnx_cache_dir()
-    destination.mkdir(parents=True, exist_ok=True)
-    destination_files = expected_model_files()
-    cleanup_identities = {
-        expected.path.name: _file_identity(expected.path) for expected in destination_files
-    }
-    try:
-        invalid = invalid_crema_onnx_files(source)
-        if invalid:
-            raise RuntimeError("Crema ONNX import failed integrity verification.")
-        for expected in expected_model_files(source):
-            destination_path = destination / expected.path.name
-            _promote_local_file(expected.path, destination_path)
-            cleanup_identities[expected.path.name] = _file_identity(destination_path)
-        if invalid_crema_onnx_files():
-            raise RuntimeError("Crema ONNX cache failed integrity verification.")
-    except Exception:
-        for expected in destination_files:
-            _remove_if_still_invalid(expected, cleanup_identities[expected.path.name])
-        raise
+def import_crema_onnx_model(source: Path, *, family_root: Path | None = None) -> None:
+    if invalid_crema_onnx_files(source):
+        raise RuntimeError("Crema ONNX import failed integrity verification.")
+    install_model_files(
+        "crema", CREMA_ARTIFACTS, family_root=family_root,
+        local_files={item.name: source / item.name for item in CREMA_ARTIFACTS},
+    )
 
 
 def ensure_crema_onnx_files() -> tuple[Path, Path]:
-    root = crema_onnx_cache_dir()
-    root.mkdir(parents=True, exist_ok=True)
-    for expected in expected_model_files():
-        if invalid_model_files((expected,)):
-            _download_file(f"{_BASE_URL}/{expected.path.name}", expected)
-    if invalid_crema_onnx_files():
-        raise RuntimeError("Crema ONNX model cache failed integrity verification.")
-    return root / MODEL_FILENAME, root / STATE_FILENAME
-
-
-def _promote_local_file(source: Path, destination: Path) -> None:
-    temporary = destination.with_name(f".{destination.name}.{uuid.uuid4().hex}.tmp")
-    try:
-        with source.open("rb") as input_file, temporary.open("xb") as output_file:
-            shutil.copyfileobj(input_file, output_file, length=1024 * 1024)
-            output_file.flush()
-            os.fsync(output_file.fileno())
-        os.replace(temporary, destination)
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
-def _download_file(url: str, expected: ExpectedModelFile) -> None:
-    cleanup_identity = _file_identity(expected.path)
-    temporary = expected.path.with_name(f".{expected.path.name}.{uuid.uuid4().hex}.tmp")
-    digest = hashlib.sha256()
-    size = 0
-    try:
-        request = urllib.request.Request(url, headers={"User-Agent": "TuneForge/1"})
-        with urllib.request.urlopen(request, timeout=60) as response, temporary.open("xb") as output_file:
-            while chunk := response.read(min(1024 * 1024, expected.size + 1 - size)):
-                size += len(chunk)
-                if size > expected.size:
-                    raise RuntimeError("Crema ONNX download exceeded the expected size.")
-                digest.update(chunk)
-                output_file.write(chunk)
-            output_file.flush()
-            os.fsync(output_file.fileno())
-        if size != expected.size or digest.hexdigest() != expected.sha256:
-            raise RuntimeError("Crema ONNX download failed integrity verification.")
-        os.replace(temporary, expected.path)
-    except (OSError, urllib.error.URLError) as error:
-        raise RuntimeError("Crema ONNX download failed; seed the verified model cache and retry.") from error
-    finally:
-        temporary.unlink(missing_ok=True)
-        _remove_if_still_invalid(expected, cleanup_identity)
-
-
-def _file_identity(path: Path) -> tuple[int, int, int, int] | None:
-    try:
-        stat = path.stat()
-    except OSError:
-        return None
-    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
-
-
-def _remove_if_still_invalid(
-    expected: ExpectedModelFile,
-    cleanup_identity: tuple[int, int, int, int] | None,
-) -> None:
-    if cleanup_identity is None or _file_identity(expected.path) != cleanup_identity:
-        return
-    if invalid_model_files((expected,)):
-        try:
-            expected.path.unlink(missing_ok=True)
-        except OSError:
-            pass
+    model, state = install_model_files("crema", CREMA_ARTIFACTS)
+    return model.path, state.path
 
 
 def load_runtime_state(path: Path) -> dict[str, Any]:

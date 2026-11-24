@@ -55,10 +55,12 @@ export function resolveDevProfile(args = [], { env = process.env, platform = pro
     Object.assign(childEnv, storageEnv);
     delete childEnv.TUNEFORGE_DEMUCS_MODEL_REPO;
     delete childEnv.TUNEFORGE_MODEL_BUNDLE_DIR;
-    // Explicit Hugging Face cache overrides otherwise outrank HF_HOME.
     delete childEnv.HF_HUB_CACHE;
     delete childEnv.HUGGINGFACE_HUB_CACHE;
     delete childEnv.TRANSFORMERS_CACHE;
+    delete childEnv.TORCH_HOME;
+    delete childEnv.HF_HOME;
+    delete childEnv.TUNEFORGE_LYRICS_CACHE_DIR;
   }
   return { productionData, dataRoot: root, env: childEnv };
 }

@@ -8,11 +8,50 @@ from pathlib import Path, PurePosixPath
 import subprocess
 import sys
 import tempfile
+from urllib.parse import quote
 import zipfile
 
 sys.dont_write_bytecode = True
 
 from build_runtime import COPYLEFT, FORBIDDEN, HERE, LOCK, SYSTEM, digest, file_digest, model_asset, needed
+
+
+def validate_whisper_descriptor(apk, manifest):
+    spec = json.loads((HERE.parents[1] / "apps/backend/app/model-catalog.json").read_text())["android"]["whisper"]
+    revision = spec.get("mirror_revision")
+    url = spec["url"]
+    if revision is None:
+        revision = spec["revision"]
+    else:
+        if not re.fullmatch(r"[a-f0-9]{40}", revision):
+            raise ValueError("Whisper mirror revision is not immutable")
+        relative = quote(spec["mirror_path"])
+        url = f"https://huggingface.co/grazzolini/tuneforge-models/resolve/{revision}/{relative}"
+    fields = {
+        "revision": revision, "fileName": spec["name"], "url": url,
+        "size": spec["size"], "sha256": spec["sha256"],
+    }
+    canonical = "".join(f"{key}={value}\n" for key, value in fields.items()).encode("ascii")
+    relative = "models/whisper.properties"
+    expected = {
+        "family": "whisper", **fields, "bundled": False, "descriptorPath": relative,
+        "descriptorSha256": digest(canonical),
+    }
+    recorded = manifest.get("whisper")
+    if (
+        not isinstance(recorded, dict)
+        or recorded.keys() != expected.keys()
+        or any(type(recorded[key]) is not type(value) or recorded[key] != value for key, value in expected.items())
+    ):
+        raise ValueError("APK Whisper descriptor differs from the canonical model catalog")
+    path = "assets/" + relative
+    try:
+        file = apk.getinfo(path)
+    except KeyError as error:
+        raise ValueError("APK Whisper descriptor is missing") from error
+    if file.file_size != len(canonical) or apk.read(file) != canonical:
+        raise ValueError("APK Whisper descriptor bytes differ from verified model staging")
+    return path
 
 
 def validate_models(apk, expected_manifest_sha256):
@@ -25,7 +64,7 @@ def validate_models(apk, expected_manifest_sha256):
     expected = model_asset()
     if len(demucs) != 1 or any(demucs[0].get(key) != value for key, value in expected.items()):
         raise ValueError("APK Demucs descriptor differs from the canonical model manifest")
-    paths = {name}
+    paths = {name, validate_whisper_descriptor(apk, manifest)}
     for spec in manifest["assets"]:
         if type(spec.get("bundled")) is not bool:
             raise ValueError("APK model has invalid bundling metadata")

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import gc
 import importlib.util
 import json
@@ -29,7 +30,17 @@ from app.runtime_status import (
     parse_json_payload,
     runtime_event_payload,
 )
-from app.utils.model_cache import ExpectedModelFile, InvalidModelFile, invalid_model_files
+from app.utils.model_cache import (
+    MODEL_CATALOG,
+    ExpectedModelFile,
+    InvalidModelFile,
+    ModelAcquisitionError,
+    ModelArtifact,
+    expected_model_files,
+    install_model_files,
+    invalid_model_files,
+    verified_model_file,
+)
 from app.utils.torch_runtime import choose_torch_device, with_mps_fallback_env
 
 LYRICS_WORKER_CANCEL_TIMEOUT_SECONDS = 2.0
@@ -48,85 +59,11 @@ class LyricsTranscription:
     language_override: str | None = None
 
 
-@dataclass(frozen=True)
-class WhisperModelCacheSpec:
-    file_name: str
-    sha256: str
-    size: int
-
-
 WHISPER_MODEL_CACHE_SPECS = {
-    "tiny.en": WhisperModelCacheSpec(
-        "tiny.en.pt",
-        "d3dd57d32accea0b295c96e26691aa14d8822fac7d9d27d5dc00b4ca2826dd03",
-        75_571_315,
-    ),
-    "tiny": WhisperModelCacheSpec(
-        "tiny.pt",
-        "65147644a518d12f04e32d6f3b26facc3f8dd46e5390956a9424a650c0ce22b9",
-        75_572_083,
-    ),
-    "base.en": WhisperModelCacheSpec(
-        "base.en.pt",
-        "25a8566e1d0c1e2231d1c762132cd20e0f96a85d16145c3a00adf5d1ac670ead",
-        145_261_783,
-    ),
-    "base": WhisperModelCacheSpec(
-        "base.pt",
-        "ed3a0b6b1c0edf879ad9b11b1af5a0e6ab5db9205f891f668f8b0e6c6326e34e",
-        145_262_807,
-    ),
-    "small.en": WhisperModelCacheSpec(
-        "small.en.pt",
-        "f953ad0fd29cacd07d5a9eda5624af0f6bcf2258be67c92b79389873d91e0872",
-        483_615_683,
-    ),
-    "small": WhisperModelCacheSpec(
-        "small.pt",
-        "9ecf779972d90ba49c06d968637d720dd632c55bbf19d441fb42bf17a411e794",
-        483_617_219,
-    ),
-    "medium.en": WhisperModelCacheSpec(
-        "medium.en.pt",
-        "d7440d1dc186f76616474e0ff0b3b6b879abc9d1a4926b7adfa41db2d497ab4f",
-        1_528_006_491,
-    ),
-    "medium": WhisperModelCacheSpec(
-        "medium.pt",
-        "345ae4da62f9b3d59415adc60127b97c714f32e89e936602e85993674d08dcb1",
-        1_528_008_539,
-    ),
-    "large-v1": WhisperModelCacheSpec(
-        "large-v1.pt",
-        "e4b87e7e0bf463eb8e6956e646f1e277e901512310def2c24bf0e11bd3c28e9a",
-        3_086_999_982,
-    ),
-    "large-v2": WhisperModelCacheSpec(
-        "large-v2.pt",
-        "81f7c96c852ee8fc832187b0132e569d6c3065a3252ed18e56effd0b6a73e524",
-        3_086_999_982,
-    ),
-    "large-v3": WhisperModelCacheSpec(
-        "large-v3.pt",
-        "e5b1a55b89c1367dacf97e3e19bfd829a01529dbfdeefa8caeb59b3f1b81dadb",
-        3_087_371_615,
-    ),
-    "large": WhisperModelCacheSpec(
-        "large-v3.pt",
-        "e5b1a55b89c1367dacf97e3e19bfd829a01529dbfdeefa8caeb59b3f1b81dadb",
-        3_087_371_615,
-    ),
-    "large-v3-turbo": WhisperModelCacheSpec(
-        "large-v3-turbo.pt",
-        "aff26ae408abcba5fbf8813c21e62b0941638c5f6eebfb145be0c9839262a19a",
-        1_617_941_637,
-    ),
-    "turbo": WhisperModelCacheSpec(
-        "large-v3-turbo.pt",
-        "aff26ae408abcba5fbf8813c21e62b0941638c5f6eebfb145be0c9839262a19a",
-        1_617_941_637,
-    ),
+    name: ModelArtifact.from_catalog(entry) for name, entry in MODEL_CATALOG["whisper"].items()
 }
+for _alias, _canonical_name in MODEL_CATALOG["whisper_aliases"].items():
+    WHISPER_MODEL_CACHE_SPECS[_alias] = WHISPER_MODEL_CACHE_SPECS[_canonical_name]
 
 
 def lyrics_transcription_to_payload(transcription: LyricsTranscription) -> dict[str, Any]:
@@ -205,16 +142,11 @@ def expected_whisper_model_cache_file(model_name: str, *, cache_dir: Path | None
     if spec is None:
         return ExpectedModelFile(
             label=f"Whisper {model_name}",
-            path=resolved_cache_dir / model_name,
+            path=resolved_cache_dir / "unsupported",
             size=-1,
             sha256="",
         )
-    return ExpectedModelFile(
-        label=f"Whisper {model_name}",
-        path=resolved_cache_dir / spec.file_name,
-        size=spec.size,
-        sha256=spec.sha256,
-    )
+    return expected_model_files("whisper", (spec,), family_root=resolved_cache_dir)[0]
 
 
 def invalid_whisper_model_cache_files(
@@ -235,10 +167,30 @@ def invalid_whisper_model_cache_files(
 
 
 def preload_whisper_model(model_name: str, *, cache_dir: Path | None = None) -> None:
-    resolved_cache_dir = cache_dir or _default_lyrics_cache_dir()
-    resolved_cache_dir.mkdir(parents=True, exist_ok=True)
     _, whisper_module = _load_runtime()
-    whisper_module.load_model(model_name, device="cpu", download_root=str(resolved_cache_dir))
+    _load_verified_whisper(whisper_module, model_name, "cpu", cache_dir or _default_lyrics_cache_dir())
+
+
+def _load_verified_whisper(
+    runtime: Any, model_name: str, device: str, cache_root: Path
+) -> Any:
+    item = WHISPER_MODEL_CACHE_SPECS.get(model_name)
+    if item is None:
+        raise whisper_failure_error(cache_status="unsupported")
+    try:
+        expected = install_model_files("whisper", (item,), family_root=cache_root)[0]
+        with verified_model_file(expected) as source:
+            checkpoint = runtime.torch.load(source, map_location=device, weights_only=True)
+    except ModelAcquisitionError as exc:
+        raise whisper_failure_error(cache_status=exc.cache_status) from exc
+    except OSError as exc:
+        cache_status = "storage_full" if exc.errno in {errno.ENOSPC, errno.EDQUOT} else "unreadable"
+        raise whisper_failure_error(cache_status=cache_status) from exc
+    model = runtime.Whisper(runtime.ModelDimensions(**checkpoint["dims"]))
+    model.load_state_dict(checkpoint["model_state_dict"])
+    # Preserve the alignment heads of the named OpenAI model, including its aliases.
+    model.set_alignment_heads(runtime._ALIGNMENT_HEADS[model_name])
+    return model.to(device)
 
 
 def _default_lyrics_cache_dir() -> Path:
@@ -485,7 +437,7 @@ def _transcribe_with_device(
     progress_min: int = _WHISPER_TRANSCRIPTION_PROGRESS_MIN,
     progress_max: int = _WHISPER_TRANSCRIPTION_PROGRESS_MAX,
 ) -> LyricsTranscription:
-    model = whisper_module.load_model(model_name, device=device, download_root=str(download_root))
+    model = _load_verified_whisper(whisper_module, model_name, device, download_root)
     transcribe_kwargs: dict[str, Any] = {}
     if language_override is not None:
         transcribe_kwargs["language"] = language_override
@@ -582,7 +534,7 @@ def transcribe_project_lyrics_in_process(
                     progress_min=attempt_progress_min,
                     progress_max=attempt_progress_max,
                 )
-            except AppError:
+            except (AppError, JobCancelledError):
                 raise
             except Exception as exc:  # pragma: no cover - defensive fallback around whisper runtime
                 message = str(exc)

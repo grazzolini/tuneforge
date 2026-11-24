@@ -212,8 +212,8 @@ export function renderFlatpakManifest(options, cacheRoot, namespace, frontendGit
   if (options.modelBundle || options.crema === "onnx") {
     manifest = replaceManifestFragment(
       manifest,
-      "  - --env=TUNEFORGE_LYRICS_CACHE_DIR=~/.cache/whisper\n",
-      "  - --env=TUNEFORGE_LYRICS_CACHE_DIR=~/.cache/whisper\n" +
+      "  - --env=TUNEFORGE_BUNDLED_BACKEND_ROOT=/app/lib/tuneforge/backend\n",
+      "  - --env=TUNEFORGE_BUNDLED_BACKEND_ROOT=/app/lib/tuneforge/backend\n" +
         "  - --env=TUNEFORGE_MODEL_BUNDLE_DIR=/app/lib/tuneforge/backend/models/bundle\n",
     );
     manifest = replaceManifestFragment(
@@ -362,18 +362,14 @@ export function manifestForTestPackage(manifest, options = {}) {
   const selected = flatpakProductionRoot({ sandboxData: options.sandboxData, profile: options.storageProfile ?? STORAGE_PROFILE });
   const root = deriveTestRoot(selected, "linux");
   result = result.replace("  - --filesystem=" + flatpakDataGrant(selected) + ":create\n", "")
-    .replace("  - --filesystem=xdg-data/tuneforge:create\n", "")
-    .replace(/^  - --filesystem=xdg-cache\/(?:torch|whisper):create\n/gm, "");
+    .replace("  - --filesystem=xdg-data/tuneforge:create\n", "");
   if (!options.sandboxData) {
     const grant = flatpakDataGrant(root);
     result = result.replace("finish-args:\n", "finish-args:\n  - --filesystem=" + grant + ":create\n");
   }
-  result = result.replace(/^  - --env=TUNEFORGE_DATA_DIR=.*$/m, "  - --env=TUNEFORGE_DATA_DIR=" + root);
-  result = result.replace(/^  - --env=TORCH_HOME=.*\n  - --env=TUNEFORGE_LYRICS_CACHE_DIR=.*$/m,
+  result = result.replace(/^  - --env=TUNEFORGE_DATA_DIR=.*$/m,
+    "  - --env=TUNEFORGE_DATA_DIR=" + root + "\n" +
     "  - --env=XDG_CACHE_HOME=" + root + "/cache\n" +
-    "  - --env=TORCH_HOME=" + root + "/cache/torch\n" +
-    "  - --env=HF_HOME=" + root + "/cache/huggingface\n" +
-    "  - --env=TUNEFORGE_LYRICS_CACHE_DIR=" + root + "/cache/whisper\n" +
     "  - --env=TUNEFORGE_SYNC_TRANSPORT_DATA_DIR=" + root + "/sync-transport");
   result = replaceManifestFragment(result,
     "        TUNEFORGE_GIT_REF: '@@TUNEFORGE_FRONTEND_GIT_REF@@'\n",

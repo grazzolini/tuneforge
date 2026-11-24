@@ -83,7 +83,7 @@ the previous set. Runtime cancellation waits for native worker exit before queue
 This integration does not establish physical-device performance or listening quality.
 
 Android lyrics use the exact full `large-v3-turbo` GGML weights. First use downloads them from the
-pinned upstream revision, verifies their SHA-256, and atomically promotes them into app-private
+pinned TuneForge Hugging Face revision, verifies their SHA-256, and atomically promotes them into app-private
 storage. Interrupted or failed replacement keeps a previously verified model. Retry and repair start
 with fresh staging; TuneForge does not claim byte resume. A verified installation works offline.
 
@@ -114,6 +114,13 @@ Vulkan initialization or inference failure releases that context and retries the
 once on CPU. Cancellation never starts fallback. Model setup, inference, and saving report progress
 through the existing lyrics job; cancellation and source-revision checks happen before transactional
 replacement.
+
+Android keeps downloaded model artifacts in `Context.getFilesDir()/cache/models/v1`.
+Test and release packages use separate app-private directories. The signed package
+contains the selected Whisper GGML URL, publisher revision, byte size, and SHA-256 in
+`models/whisper.properties`. The installer uses the descriptor's single pinned URL for
+`whisper/ggml-large-v3-turbo.bin` in the TuneForge Hugging Face repository.
+A verified installed copy works offline.
 
 Before Whisper runs, Android uses the owned FFmpeg bridge to decode, downmix, and resample the
 selected source to signed 16-bit PCM at 16 kHz mono, matching the desktop Whisper input pipeline.

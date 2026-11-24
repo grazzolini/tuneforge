@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { Writable } from "node:stream";
 import test from "node:test";
+import { catalogAsset, MODEL_CATALOG } from "./model-bundle-metadata.mjs";
 import { cachedDemucsModel, demucsAndroidAsset, prepareAndroidModelAssets } from "./prepare-android-model-assets.mjs";
 
 function temp(t) {
@@ -147,12 +148,12 @@ test("interrupted or ENOSPC downloads reject and leave no advertised assets", as
   assert.equal(fs.existsSync(noSpaceRoot), false);
 });
 
-test("ordinary APK stages only the canonical Demucs descriptor and does not acquire weights", async (t) => {
+test("ordinary APK stages canonical model descriptors without acquiring weights", async (t) => {
   const destinationRoot = temp(t);
   const acquired = await prepareAndroidModelAssets({ destinationRoot, bundle: false,
     fetchImpl: () => assert.fail("An ordinary APK must not download model weights") });
   assert.deepEqual(acquired, []);
-  assert.deepEqual(fs.readdirSync(destinationRoot), ["manifest.json"]);
+  assert.deepEqual(fs.readdirSync(destinationRoot).sort(), ["manifest.json", "whisper.properties"]);
   const manifest = JSON.parse(fs.readFileSync(path.join(destinationRoot, "manifest.json"), "utf8"));
   assert.deepEqual(manifest.assets, [{ ...demucsAndroidAsset, bundled: false,
     relativePath: `models/demucs/${demucsAndroidAsset.fileName}` }]);
@@ -162,8 +163,9 @@ test("ordinary APK stages only the canonical Demucs descriptor and does not acqu
 test("explicit Demucs bundle reuses a verified prewarm cache and repairs a corrupt input by downloading", async (t) => {
   const root = temp(t);
   const cache = path.join(root, "hub");
-  const prewarmed = cachedDemucsModel({ HF_HUB_CACHE: cache, HF_HOME: "ignored" }, "ignored");
-  assert.ok(prewarmed.startsWith(cache + path.sep + "models--adefossez--HTDemucs-6s"));
+  const dataRoot = path.join(root, "test-profile");
+  const prewarmed = cachedDemucsModel({ TUNEFORGE_DATA_DIR: dataRoot, HF_HUB_CACHE: cache }, root);
+  assert.ok(prewarmed.startsWith(path.join(dataRoot, "cache/models/v1/demucs") + path.sep));
   fs.mkdirSync(path.dirname(prewarmed), { recursive: true });
   const bytes = Buffer.from("verified prewarmed bytes");
   fs.writeFileSync(prewarmed, bytes);
@@ -181,4 +183,73 @@ test("explicit Demucs bundle reuses a verified prewarm cache and repairs a corru
   });
   assert.deepEqual(fs.readFileSync(repaired), bytes);
   assert.equal(fs.readFileSync(prewarmed, "utf8"), "corrupt");
+});
+
+
+test("catalog identifies model variants consistently across formats and mirror paths", () => {
+  const { android, beat_this: beatThis, crema, lv_chordia: lvChordia, whisper } = MODEL_CATALOG;
+  const groups = [
+    ...Object.entries(beatThis).map(([variant, spec]) => [spec, "beat-this", variant, null]),
+    ...Object.entries(whisper).map(([variant, spec]) => [spec, "whisper", variant, null]),
+    [android.beat_this, "beat-this", "small0", "executorch"],
+    [android.whisper, "whisper", "large-v3-turbo", "whisper.cpp"],
+    [crema[0], "crema", "chord", "tf2onnx"],
+    [crema[1], "crema", "chord", "tuneforge-runtime-state"],
+    ...lvChordia.map((spec) => [spec, "lv-chordia", "ensemble", null]),
+  ];
+  for (const [spec, family, variant, conversion] of groups) {
+    assert.equal(spec.family, family);
+    assert.equal(spec.variant, variant);
+    assert.equal(spec.origin, "upstream");
+    assert.equal(spec.conversion, conversion);
+    if (spec.mirror_path != null) {
+      assert.equal(spec.mirror_path, `${family}/${spec.name}`);
+    } else {
+      const legacyPin = "https://huggingface.co/grazzolini/tuneforge-models/resolve/895b249c4ccabaedc0770b12935c2b7b2f60e145";
+      assert.equal(catalogAsset(spec).url, `${legacyPin}/${family}/${spec.name}`);
+    }
+  }
+  assert.equal(lvChordia.length, 5);
+  assert.ok(lvChordia.every((spec) => spec.mirror_revision === "dd3bc628e08995ad3eb557b86fc78277c15d1d72"));
+});
+
+test("Android Whisper assets declare one immutable source with stable GGML bytes", async (t) => {
+  const root = temp(t);
+  const spec = MODEL_CATALOG.android.whisper;
+  const revision = "34e945f6be37a6196fd4c15c34dbf73c109fb31a";
+  const fileName = "ggml-large-v3-turbo.bin";
+  const url = `https://huggingface.co/grazzolini/tuneforge-models/resolve/${revision}/whisper/${fileName}`;
+  for (const bundle of [true, false]) {
+    await prepareAndroidModelAssets({ destinationRoot: root, specs: [], bundle });
+    const descriptor = fs.readFileSync(path.join(root, "whisper.properties"), "utf8");
+    assert.deepEqual(Object.fromEntries(descriptor.trim().split("\n").map((line) => line.split("="))), {
+      revision, fileName, url, size: String(spec.size), sha256: spec.sha256,
+    });
+    const manifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8"));
+    assert.equal(manifest.whisper.descriptorSha256, crypto.createHash("sha256").update(descriptor).digest("hex"));
+    assert.equal(manifest.whisper.bundled, false);
+  }
+});
+
+test("Android packaging rejects unsafe family and filenames for converted assets", () => {
+  for (const spec of [MODEL_CATALOG.android.beat_this, ...MODEL_CATALOG.crema]) {
+    for (const override of [{ family: "../unexpected" }, { name: "../model.bin" }]) {
+      assert.throws(() => catalogAsset({ ...spec, ...override }), /catalog requires a valid family and filename/);
+    }
+  }
+});
+
+test("Android packaging rejects a noncanonical mirror path before selecting a URL", () => {
+  const spec = MODEL_CATALOG.android.whisper;
+  for (const path of [
+    `whisper-priority/${spec.name}`, `whisper-additional/${spec.name}`,
+    `whisper/archive/${spec.name}`, "whisper/large-v3-turbo.pt",
+  ]) {
+    for (const revision of [null, "a".repeat(40)]) {
+      assert.throws(
+        () => catalogAsset({ ...spec, mirror_path: path, mirror_revision: revision }),
+        /family and filename/,
+      );
+    }
+  }
 });

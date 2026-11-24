@@ -3,6 +3,7 @@ from __future__ import annotations
 import sys
 import types
 from collections.abc import Iterator
+from hashlib import sha256
 from pathlib import Path
 
 import numpy as np
@@ -121,17 +122,17 @@ def test_analyze_track_with_beat_this_replaces_timing_and_tempo(monkeypatch) -> 
     assert payload["tempo_bpm"] == 80.0
 
 
-def test_get_file2beats_initializes_beat_this_with_small_cpu_model(monkeypatch) -> None:
+def test_get_file2beats_initializes_beat_this_with_small_cpu_model(monkeypatch, tmp_path) -> None:
     calls: list[tuple[str, str, bool]] = []
 
     class FakeFile2Beats:
-        def __init__(self, checkpoint_path: str, *, device: str, dbn: bool) -> None:
-            calls.append((checkpoint_path, device, dbn))
+        def __init__(self, checkpoint_path, *, device: str, dbn: bool) -> None:
+            calls.append((checkpoint_path.read().decode(), device, dbn))
 
         def __call__(self, _source_path: str):
             return np.asarray([0.0, 1.0]), np.asarray([0.0])
 
-    _install_fake_beat_this(monkeypatch, FakeFile2Beats)
+    _install_fake_beat_this(monkeypatch, FakeFile2Beats, tmp_path)
     beat_this_engine._get_file2beats.cache_clear()
 
     file2beats = beat_this_engine._get_file2beats()
@@ -142,17 +143,17 @@ def test_get_file2beats_initializes_beat_this_with_small_cpu_model(monkeypatch) 
     assert calls == [("small0", "cpu", False)]
 
 
-def test_get_file2beats_initializes_beat_this_with_requested_checkpoint(monkeypatch) -> None:
+def test_get_file2beats_initializes_beat_this_with_requested_checkpoint(monkeypatch, tmp_path) -> None:
     calls: list[tuple[str, str, bool]] = []
 
     class FakeFile2Beats:
-        def __init__(self, checkpoint_path: str, *, device: str, dbn: bool) -> None:
-            calls.append((checkpoint_path, device, dbn))
+        def __init__(self, checkpoint_path, *, device: str, dbn: bool) -> None:
+            calls.append((checkpoint_path.read().decode(), device, dbn))
 
         def __call__(self, _source_path: str):
             return np.asarray([0.0, 1.0]), np.asarray([0.0])
 
-    _install_fake_beat_this(monkeypatch, FakeFile2Beats)
+    _install_fake_beat_this(monkeypatch, FakeFile2Beats, tmp_path)
     beat_this_engine._get_file2beats.cache_clear()
 
     file2beats = beat_this_engine._get_file2beats(checkpoint="final0")
@@ -163,17 +164,17 @@ def test_get_file2beats_initializes_beat_this_with_requested_checkpoint(monkeypa
     assert calls == [("final0", "cpu", False)]
 
 
-def test_detect_beat_this_timing_first_use_initializes_file2beats(monkeypatch) -> None:
+def test_detect_beat_this_timing_first_use_initializes_file2beats(monkeypatch, tmp_path) -> None:
     calls: list[tuple[str, str, bool]] = []
 
     class FakeFile2Beats:
-        def __init__(self, checkpoint_path: str, *, device: str, dbn: bool) -> None:
-            calls.append((checkpoint_path, device, dbn))
+        def __init__(self, checkpoint_path, *, device: str, dbn: bool) -> None:
+            calls.append((checkpoint_path.read().decode(), device, dbn))
 
         def __call__(self, _source_path: str):
             return np.asarray([0.0, 0.5, 1.0, 1.5, 2.0]), np.asarray([0.0, 2.0])
 
-    _install_fake_beat_this(monkeypatch, FakeFile2Beats)
+    _install_fake_beat_this(monkeypatch, FakeFile2Beats, tmp_path)
     beat_this_engine._get_file2beats.cache_clear()
 
     timing = beat_this_engine.detect_beat_this_timing(
@@ -186,7 +187,17 @@ def test_detect_beat_this_timing_first_use_initializes_file2beats(monkeypatch) -
     assert calls == [("small0", "cpu", False)]
 
 
-def _install_fake_beat_this(monkeypatch, file2beats_class: type) -> None:
+def _install_fake_beat_this(monkeypatch, file2beats_class: type, tmp_path: Path) -> None:
+    from app.utils.model_cache import ExpectedModelFile
+
+    def installed(_family, specs):
+        name = next(key for key, spec in beat_this_engine.BEAT_THIS_CHECKPOINT_SPECS.items() if spec == specs[0])
+        checkpoint = tmp_path / specs[0].name
+        payload = name.encode()
+        checkpoint.write_bytes(payload)
+        return (ExpectedModelFile(name, checkpoint, len(payload), sha256(payload).hexdigest()),)
+
+    monkeypatch.setattr(beat_this_engine, "install_model_files", installed)
     beat_this_module = types.ModuleType("beat_this")
     beat_this_module.__path__ = []
     inference_module = types.ModuleType("beat_this.inference")

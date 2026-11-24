@@ -90,10 +90,12 @@ test("canonical Demucs manifest pins immutable Hugging Face safetensors", () => 
   );
 });
 
-test("Demucs preparation routes through the backend CLI", () => {
-  assert.match(rootPackage.scripts["models:demucs:prepare"], /run-backend-module\.sh app\.cli\.prepare_demucs_models/);
-  assert.doesNotMatch(rootPackage.scripts["models:demucs:prepare"], /prepare-demucs-models\.mjs/);
-  assert.match(rootPackage.scripts["models:demucs:prepare"], /TUNEFORGE_DEMUCS_PREPARE_BASE_DIR=.*INIT_CWD:-\$PWD/);
+test("Demucs preparation routes through the guarded Test profile to the backend CLI", () => {
+  assert.equal(rootPackage.scripts["models:demucs:prepare"], "node scripts/prepare-demucs-models.mjs");
+  const script = readFileSync(new URL("./prepare-demucs-models.mjs", import.meta.url), "utf8");
+  assert.match(script, /resolveDevProfile\(\)/);
+  assert.match(script, /run-backend-module\.sh[\s\S]*?app\.cli\.prepare_demucs_models/);
+  assert.match(script, /TUNEFORGE_DEMUCS_PREPARE_BASE_DIR: process\.env\.INIT_CWD \|\| process\.cwd\(\)/);
 });
 
 test("Demucs manifest rejects duplicate models and path traversal", () => {
@@ -124,11 +126,24 @@ test("model bundle plan includes Demucs and Whisper by default", () => {
   assert.equal(plan.manifest.torch_checkpoints.length, 0);
   assert.equal(plan.manifest.demucs_hf_models.length, 2);
   assert.equal(plan.manifest.whisper_models.length, 3);
+  const whisperMirror = "https://huggingface.co/grazzolini/tuneforge-models/resolve/34e945f6be37a6196fd4c15c34dbf73c109fb31a/whisper";
+  assert.deepEqual(
+    plan.sources.filter((source) => source.dest === "model-bundle/whisper").map((source) => source.url).sort(),
+    ["base.pt", "large-v3-turbo.pt", "small.pt"].map((file) => `${whisperMirror}/${file}`),
+  );
   assert.equal(
     plan.sources.filter((source) => source.dest.includes("model-bundle/demucs/")).every(
       (source) => /\/resolve\/[a-f0-9]{40}\//.test(source.url),
     ),
     true,
+  );
+});
+
+test("model bundle plan uses the pinned Whisper large-v3 source for the large alias", () => {
+  const plan = buildModelBundlePlan({ demucsManifest, lyricsModel: "large" });
+  assert.equal(
+    plan.sources.find((source) => source["dest-filename"] === "large-v3.pt")?.url,
+    "https://huggingface.co/grazzolini/tuneforge-models/resolve/642bfdfb40e81893d47de640bc86b5a32b3a4f7e/whisper/large-v3.pt",
   );
 });
 
@@ -182,8 +197,8 @@ test("model bundle plan includes beat-this only when requested", () => {
     false,
   );
   assert.equal(
-    withBeatThis.sources.some((source) => source["dest-filename"] === "beat_this-small0.ckpt"),
-    true,
+    withBeatThis.sources.find((source) => source["dest-filename"] === "beat_this-small0.ckpt")?.url,
+    "https://huggingface.co/grazzolini/tuneforge-models/resolve/f5cfd87ab694bb7759669d76beedcbd439b8057f/beat-this/beat_this-small0.ckpt",
   );
 });
 

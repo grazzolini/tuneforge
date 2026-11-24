@@ -6,19 +6,16 @@ import ai.onnxruntime.OrtSession;
 import android.content.Context;
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.ByteArrayOutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.nio.FloatBuffer;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.Set;
-import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -32,6 +29,8 @@ final class CremaRunner {
         "crema-0.2.0-runtime-state.json", "models/crema/crema-0.2.0-runtime-state.json",
         "https://huggingface.co/grazzolini/tuneforge-models/resolve/" + REVISION + "/crema/crema-0.2.0-runtime-state.json",
         3790L, "3744bf9ecb47de7194cb9f250fba26678ea347911af32ec4813645d5e033aca2");
+    private static final String ARTIFACT_ID = ModelAssetDescriptor.groupIdentity(MODEL, STATE);
+    private static final Object INSTALL_LOCK = new Object();
     private static final ConcurrentHashMap<String, AtomicBoolean> CANCELLATIONS = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, String> LAST_ERRORS = new ConcurrentHashMap<>();
     private static OrtEnvironment environment;
@@ -44,8 +43,8 @@ final class CremaRunner {
         boolean model = file(context, MODEL).exists();
         boolean state = file(context, STATE).exists();
         if (!model && !state) return "download-required";
-        try { return MODEL.verification.verify(file(context, MODEL), () -> verify(file(context, MODEL), MODEL))
-            && STATE.verification.verify(file(context, STATE), () -> verify(file(context, STATE), STATE)) ? "ready" : "corrupt"; }
+        try { return MODEL.verifiedFile(file(context, MODEL))
+            && STATE.verifiedFile(file(context, STATE)) ? "ready" : "corrupt"; }
         catch (Exception ignored) { return "corrupt"; }
     }
 
@@ -53,7 +52,9 @@ final class CremaRunner {
         AtomicBoolean cancellation = cancellation(jobId);
         LAST_ERRORS.remove(jobId);
         try {
-            preparePair(context, cancellation);
+            synchronized (INSTALL_LOCK) {
+                preparePair(context, cancellation);
+            }
             return readState(file(context, STATE));
         } catch (RuntimeException error) {
             LAST_ERRORS.put(jobId, error.getMessage() == null ? "CREMA_RUNTIME_FAILED" : error.getMessage());
@@ -69,7 +70,7 @@ final class CremaRunner {
             synchronized (InferenceLock.LOCK) {
                 if (cancellation.get()) throw new IllegalStateException("CREMA_CANCELLED");
                 File model = file(context, MODEL);
-                if (!verify(model, MODEL) || !verify(file(context, STATE), STATE)) throw new IllegalStateException("CREMA_MODEL_INTEGRITY_FAILED");
+                if (!MODEL.verifiedFile(model) || !STATE.verifiedFile(file(context, STATE))) throw new IllegalStateException("CREMA_MODEL_INTEGRITY_FAILED");
                 if (environment == null) environment = OrtEnvironment.getEnvironment();
                 if (session == null || !model.getAbsolutePath().equals(sessionPath)) {
                     if (session != null) session.close();
@@ -124,60 +125,43 @@ final class CremaRunner {
     }
 
     private static void preparePair(Context context, AtomicBoolean cancellation) {
+        Runnable check = () -> {
+            if (cancellation.get()) throw new IllegalStateException("CREMA_CANCELLED");
+        };
         try {
-            File model = file(context, MODEL); File state = file(context, STATE);
-            if (verify(model, MODEL) && verify(state, STATE)) return;
+            check.run();
+            File model = file(context, MODEL);
+            File state = file(context, STATE);
+            if (MODEL.verifiedFile(model) && STATE.verifiedFile(state)) return;
             File targetRoot = model.getParentFile();
-            File familyRoot = targetRoot == null ? null : targetRoot.getParentFile();
-            if (familyRoot == null || (!familyRoot.isDirectory() && !familyRoot.mkdirs())) throw new IllegalStateException("CREMA_MODEL_STORAGE_UNAVAILABLE");
-            if (familyRoot.getUsableSpace() < (MODEL.size + STATE.size) * 2) throw new IllegalStateException("CREMA_MODEL_STORAGE_INSUFFICIENT");
-            String identity = UUID.randomUUID().toString();
-            File stagingRoot = new File(familyRoot, "." + REVISION + "." + identity + ".staging");
-            File backupRoot = new File(familyRoot, "." + REVISION + "." + identity + ".backup");
-            if (!stagingRoot.mkdir()) throw new IllegalStateException("CREMA_MODEL_STAGING_UNAVAILABLE");
-            File modelTemp = new File(stagingRoot, MODEL.fileName);
-            File stateTemp = new File(stagingRoot, STATE.fileName);
+            File familyRoot = targetRoot.getParentFile();
+            Files.createDirectories(familyRoot.toPath());
+            if (familyRoot.getUsableSpace() < MODEL.size + STATE.size) {
+                throw new IllegalStateException("CREMA_MODEL_STORAGE_INSUFFICIENT");
+            }
+            File staging = new File(familyRoot, "." + ARTIFACT_ID + ".partial");
+            deleteRecursively(staging);
+            Files.createDirectory(staging.toPath());
             try {
-                acquire(context, MODEL, modelTemp, cancellation); acquire(context, STATE, stateTemp, cancellation);
-                if (!verify(modelTemp, MODEL) || !verify(stateTemp, STATE)) throw new IllegalStateException("CREMA_MODEL_INTEGRITY_FAILED");
-                synchronized (InferenceLock.LOCK) {
-                    boolean backedUp = false;
-                    if (targetRoot.exists()) {
-                        if (!targetRoot.renameTo(backupRoot)) throw new IllegalStateException("CREMA_MODEL_REPLACE_FAILED");
-                        backedUp = true;
-                    }
-                    if (!stagingRoot.renameTo(targetRoot)) {
-                        if (backedUp) backupRoot.renameTo(targetRoot);
-                        throw new IllegalStateException("CREMA_MODEL_REPLACE_FAILED");
-                    }
-                    if (!verify(model, MODEL) || !verify(state, STATE)) {
-                        deleteRecursively(targetRoot);
-                        if (backedUp) backupRoot.renameTo(targetRoot);
-                        throw new IllegalStateException("CREMA_MODEL_INTEGRITY_FAILED");
-                    }
-                    deleteRecursively(backupRoot);
+                for (ModelAssetDescriptor asset : new ModelAssetDescriptor[] {MODEL, STATE}) {
+                    asset.stage(() -> context.getAssets().open(asset.bundlePath),
+                        new File(staging, asset.fileName), check, "CREMA", ignored -> {});
                 }
-            } finally { deleteRecursively(stagingRoot); }
-        } catch (IllegalStateException error) { throw error; }
-        catch (Exception error) { throw new IllegalStateException("CREMA_MODEL_DOWNLOAD_FAILED", error); }
+                synchronized (InferenceLock.LOCK) {
+                    check.run();
+                    deleteRecursively(targetRoot);
+                    Files.move(staging.toPath(), targetRoot.toPath(), StandardCopyOption.ATOMIC_MOVE);
+                }
+            } finally {
+                deleteRecursively(staging);
+            }
+        } catch (IllegalStateException error) {
+            throw error;
+        } catch (Exception error) {
+            throw new IllegalStateException("CREMA_MODEL_DOWNLOAD_FAILED", error);
+        }
     }
-    private static void acquire(Context context, ModelAssetDescriptor asset, File destination, AtomicBoolean cancellation) throws Exception {
-        try (InputStream input = context.getAssets().open(asset.bundlePath)) { copy(input, destination, asset.size, cancellation); return; }
-        catch (java.io.FileNotFoundException ignored) {}
-        HttpURLConnection connection = (HttpURLConnection) new URL(asset.url).openConnection();
-        connection.setConnectTimeout(30000); connection.setReadTimeout(60000); connection.setRequestProperty("User-Agent", "TuneForge/1");
-        try { int response = connection.getResponseCode(); if (response < 200 || response >= 300) throw new IllegalStateException("CREMA_MODEL_DOWNLOAD_HTTP_" + response);
-            try (InputStream input = connection.getInputStream()) { copy(input, destination, asset.size, cancellation); } }
-        finally { connection.disconnect(); }
-    }
-    private static void copy(InputStream input, File destination, long expected, AtomicBoolean cancellation) throws Exception {
-        byte[] buffer = new byte[1024 * 1024]; long total = 0;
-        try (FileOutputStream output = new FileOutputStream(destination)) { int count; while ((count = input.read(buffer)) != -1) {
-            if (cancellation.get()) throw new IllegalStateException("CREMA_CANCELLED"); total += count;
-            if (total > expected) throw new IllegalStateException("CREMA_MODEL_SIZE_INVALID"); output.write(buffer, 0, count); }
-            output.getFD().sync(); }
-        if (total != expected) throw new IllegalStateException("CREMA_MODEL_SIZE_INVALID");
-    }
+
     private static String readState(File file) {
         try (InputStream input = new FileInputStream(file); ByteArrayOutputStream output = new ByteArrayOutputStream((int) STATE.size)) {
             byte[] buffer = new byte[4096]; int count; long total = 0;
@@ -189,20 +173,15 @@ final class CremaRunner {
             return new String(output.toByteArray(), StandardCharsets.UTF_8);
         } catch (java.io.IOException error) { throw new IllegalStateException("CREMA_RUNTIME_STATE_INVALID", error); }
     }
-    private static void deleteRecursively(File file) {
-        if (!file.exists()) return;
-        File[] children = file.listFiles();
-        if (children != null) for (File child : children) deleteRecursively(child);
-        file.delete();
+    private static void deleteRecursively(File file) throws java.io.IOException {
+        if (!Files.isSymbolicLink(file.toPath())) {
+            File[] children = file.listFiles();
+            if (children != null) for (File child : children) deleteRecursively(child);
+        }
+        Files.deleteIfExists(file.toPath());
     }
-    private static boolean verify(File file, ModelAssetDescriptor asset) throws Exception {
-        if (!file.isFile() || file.length() != asset.size) return false;
-        MessageDigest digest = MessageDigest.getInstance("SHA-256"); byte[] buffer = new byte[1024 * 1024];
-        try (InputStream input = new FileInputStream(file)) { int count; while ((count = input.read(buffer)) != -1) digest.update(buffer, 0, count); }
-        StringBuilder actual = new StringBuilder(64); for (byte value : digest.digest()) actual.append(String.format("%02x", value & 0xff));
-        return asset.sha256.equals(actual.toString());
-    }
+
     private static File file(Context context, ModelAssetDescriptor asset) {
-        return new File(new File(new File(new File(context.getFilesDir(), "models"), asset.family), asset.revision), asset.fileName);
+        return asset.cachedFile(context.getFilesDir(), ARTIFACT_ID);
     }
 }

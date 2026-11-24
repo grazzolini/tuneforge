@@ -12,18 +12,18 @@ import java.net.NoRouteToHostException;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.net.URL;
+import java.nio.file.Files;
 import java.security.MessageDigest;
+import java.util.concurrent.TimeUnit;
+import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import javax.net.ssl.SSLException;
 
 final class WhisperModelInstaller {
-    private static final ModelAssetDescriptor ASSET = new ModelAssetDescriptor(
-        "whisper", "98aa99a0a9db05ae2342309f5096248665f7cba3", "ggml-large-v3-turbo.bin",
-        "models/whisper/ggml-large-v3-turbo.bin",
-        "https://huggingface.co/ggerganov/whisper.cpp/resolve/98aa99a0a9db05ae2342309f5096248665f7cba3/ggml-large-v3-turbo.bin",
-        1624555275L, "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69");
+    private static final String DESCRIPTOR_PATH = "models/whisper.properties";
+    private static volatile ModelAssetDescriptor ASSET;
     private static final ConcurrentHashMap<String, AtomicBoolean> CANCELLATIONS = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, String> LAST_ERRORS = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, Integer> PROGRESS = new ConcurrentHashMap<>();
@@ -34,9 +34,36 @@ final class WhisperModelInstaller {
 
     private WhisperModelInstaller() {}
 
+    private static synchronized void loadDescriptor(Context context) {
+        if (ASSET != null) return;
+        Properties properties = new Properties();
+        try (InputStream input = context.getAssets().open(DESCRIPTOR_PATH)) {
+            properties.load(input);
+            String revision = properties.getProperty("revision", "");
+            String fileName = properties.getProperty("fileName", "");
+            String url = properties.getProperty("url", "");
+            String digest = properties.getProperty("sha256", "");
+            long size = Long.parseLong(properties.getProperty("size", ""));
+            String upstream = "https://huggingface.co/ggerganov/whisper.cpp/resolve/"
+                + revision + "/" + fileName;
+            String mirror = "https://huggingface.co/grazzolini/tuneforge-models/resolve/"
+                + revision + "/whisper/" + fileName;
+            if (properties.size() != 5 || !revision.matches("[a-f0-9]{40}")
+                    || !"ggml-large-v3-turbo.bin".equals(fileName) || size <= 0
+                    || !digest.matches("[a-f0-9]{64}") || !(url.equals(upstream) || url.equals(mirror))) {
+                throw new IllegalArgumentException("Invalid Whisper model descriptor");
+            }
+            ASSET = new ModelAssetDescriptor(
+                "whisper", revision, fileName, "models/whisper/" + fileName, url, size, digest);
+        } catch (IOException | IllegalArgumentException error) {
+            throw new IllegalStateException("WHISPER_MODEL_SOURCE_INVALID", error);
+        }
+    }
+
     static String status(Context context) {
-        File model = modelFile(context);
         try {
+            loadDescriptor(context);
+            File model = modelFile(context);
             File targetRoot = model.getParentFile();
             File familyRoot = targetRoot == null ? null : targetRoot.getParentFile();
             synchronized (INSTALL_STATE_LOCK) {
@@ -55,6 +82,7 @@ final class WhisperModelInstaller {
         LAST_ERRORS.remove(jobId);
         PROGRESS.put(jobId, 0);
         try {
+            loadDescriptor(context);
             synchronized (INSTALL_LOCK) {
                 synchronized (INSTALL_STATE_LOCK) { installInProgress = true; }
                 try {
@@ -102,8 +130,8 @@ final class WhisperModelInstaller {
                     "WHISPER_MODEL_STORAGE_INSUFFICIENT:" + (requiredSpace - usableSpace));
             }
             String identity = UUID.randomUUID().toString();
-            File stagingRoot = new File(familyRoot, "." + ASSET.revision + "." + identity + ".staging");
-            File backupRoot = new File(familyRoot, "." + ASSET.revision + "." + identity + ".backup");
+            File stagingRoot = new File(familyRoot, "." + ASSET.sha256 + "." + identity + ".staging");
+            File backupRoot = new File(familyRoot, "." + ASSET.sha256 + "." + identity + ".backup");
             if (!stagingRoot.mkdir()) throw new IllegalStateException("WHISPER_MODEL_STAGING_UNAVAILABLE");
             File temporary = new File(stagingRoot, ASSET.fileName);
             try {
@@ -142,9 +170,9 @@ final class WhisperModelInstaller {
         File verifiedBackup = null;
         for (File entry : entries) {
             String name = entry.getName();
-            if (name.startsWith("." + ASSET.revision) && name.endsWith(".staging")) {
+            if (name.startsWith("." + ASSET.sha256 + ".") && name.endsWith(".staging")) {
                 deleteRecursively(entry);
-            } else if (name.startsWith("." + ASSET.revision) && name.endsWith(".backup")) {
+            } else if (name.startsWith("." + ASSET.sha256 + ".") && name.endsWith(".backup")) {
                 File candidate = new File(entry, ASSET.fileName);
                 if (verifiedBackup == null && verify(candidate)) verifiedBackup = entry;
                 else deleteRecursively(entry);
@@ -206,8 +234,13 @@ final class WhisperModelInstaller {
             throws Exception {
         byte[] buffer = new byte[1024 * 1024];
         long total = 0;
+        long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(30);
         try (FileOutputStream output = new FileOutputStream(destination, false)) {
             while (true) {
+                if (cancellation.get()) throw new IllegalStateException("WHISPER_CANCELLED");
+                if (System.nanoTime() >= deadline) {
+                    throw new IllegalStateException("WHISPER_MODEL_NETWORK_TIMEOUT");
+                }
                 int count;
                 try {
                     count = input.read(buffer);
@@ -253,7 +286,7 @@ final class WhisperModelInstaller {
     }
 
     private static boolean verify(File file) throws Exception {
-        if (!file.isFile() || file.length() != ASSET.size) return false;
+        if (Files.isSymbolicLink(file.toPath()) || !file.isFile() || file.length() != ASSET.size) return false;
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         byte[] buffer = new byte[1024 * 1024];
         try (InputStream input = new FileInputStream(file)) {
@@ -268,7 +301,7 @@ final class WhisperModelInstaller {
     private static boolean verifyForInstall(
             File file, AtomicBoolean cancellation, String jobId, int base, int span)
             throws Exception {
-        if (!file.isFile() || file.length() != ASSET.size) return false;
+        if (Files.isSymbolicLink(file.toPath()) || !file.isFile() || file.length() != ASSET.size) return false;
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         byte[] buffer = new byte[1024 * 1024];
         long total = 0;
@@ -291,13 +324,11 @@ final class WhisperModelInstaller {
     }
 
     private static File modelFile(Context context) {
-        return new File(new File(new File(new File(context.getFilesDir(), "models"), ASSET.family),
-            ASSET.revision), ASSET.fileName);
+        return ASSET.cachedFile(context.getFilesDir());
     }
 
     private static void deleteRecursively(File file) {
-        if (!file.exists()) return;
-        File[] children = file.listFiles();
+        File[] children = Files.isSymbolicLink(file.toPath()) ? null : file.listFiles();
         if (children != null) for (File child : children) deleteRecursively(child);
         file.delete();
     }

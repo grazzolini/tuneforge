@@ -98,7 +98,7 @@ def test_configured_missing_model_repo_fails_stem_job(client, sample_stereo_audi
     assert final_job["status"] == "failed"
     assert final_job["error_message"] == (
         "Bundled Demucs model assets are missing, so TuneForge cannot separate stems. "
-        "Next: Re-run local setup to download Demucs model assets, then retry stem separation."
+        "Next: Repair the configured Demucs model repository or reinstall the model bundle, then retry."
     )
 
 

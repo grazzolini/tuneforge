@@ -14,7 +14,12 @@ This file is the source of truth for dependency and model-weight distribution po
 - Mega53 model files are downloaded from the publisher to the active TuneForge data cache on
   explicit vocal refinement or setup prewarm. Packages, including optional model bundles, exclude them.
 - Demucs, Whisper, beat-this, and All-In-One weights are local cache assets by default. Setup/model-prewarm can prepare them ahead of time, and the app may download them on first use if they are missing. Fully offline use requires the relevant caches/assets to already exist.
-- `--model-bundle` is an explicit local/dev packaging option, not part of default release packaging. It stages Demucs and Whisper weights and, when selected, the beat-this `small0` checkpoint; redistribution needs separate review before publishable artifacts use it.
+- `--model-bundle` is an opt-in packaging option for local use. macOS and Linux Flatpak
+  bundles include Demucs and the selected Whisper weights, plus Beat This `small0`
+  when enabled. Android bundles include Demucs, Crema, and Beat This model files.
+  Android Whisper uses a packaged descriptor to download and verify its GGML
+  weights on first use. Distributing packages with optional weights requires
+  separate review.
 - Android Advanced Chords uses ONNX Runtime and installs the exact pinned Crema model/runtime-state pair on first use. The explicit local/dev `--model-bundle` option embeds the same pair for first-launch offline use. The Crema Python package, TensorFlow, and Keras are not included.
 - LV Chordia's five MIT checkpoints are bundled inside its pinned source dependency, total exactly 28,730,939 bytes, and are removed with `--no-lv-chordia`. They never use a downloader or user cache.
 - Tuneforge does not add cloud processing, accounts, telemetry, or track uploads for these features. Local-first does not mean first use is always offline.
@@ -168,7 +173,7 @@ This file is the source of truth for dependency and model-weight distribution po
 
 - **License:** Apache-2.0
 - **Source:** <https://github.com/huggingface/huggingface_hub>
-- **Notes:** Demucs uses public Hugging Face cache/download APIs with pinned repository commits and the standard Hub cache precedence: `HF_HUB_CACHE`, legacy `HUGGINGFACE_HUB_CACHE`, `HF_HOME/hub`, `XDG_CACHE_HOME/huggingface/hub`, then `~/.cache/huggingface/hub`. `TUNEFORGE_DATA_DIR` does not control upstream Demucs, Whisper, or beat-this caches. Public Demucs downloads work without `HF_TOKEN`; it is optional for authenticated Hub access. Explicit local repos and packaged model bundles retain their separate verified layouts.
+- **Notes:** TuneForge downloads Demucs files anonymously from the exact publisher commits. Its model installer owns `cache/models/v1` under the selected profile. Explicit local repositories and packaged model bundles retain their separate verified layouts.
 
 ### PyTorch
 
@@ -203,7 +208,7 @@ This file is the source of truth for dependency and model-weight distribution po
 
 - **License:** MIT
 - **Source:** <https://github.com/CPJKU/beat_this>
-- **Notes:** Advanced Beat Analysis is part of the default desktop/dev/package dependency set and can be excluded with `--no-beat-this` / `--no-advanced-beats`. Desktop uses the upstream Python runtime. Android uses the pinned, digest-verified FP32 ExecuTorch `small0` program from immutable Hugging Face catalog revision `895b249c4ccabaedc0770b12935c2b7b2f60e145` (`beat-this/beat-this-small0.pte`, 9,820,680 bytes, SHA-256 `03b512e135edeb4f4644a7f05fa13ae20ba676484997548f81118fec13d42293`). Default packages do not bundle beat-this checkpoints: Android downloads and verifies this program on first use, while desktop uses its existing local cache/download path. The explicit local/dev `--model-bundle` option embeds the same Android program or desktop checkpoint. Its verified availability does not grant redistribution approval for publishable artifacts.
+- **Notes:** Advanced Beat Analysis is part of the default desktop/dev/package dependency set and can be excluded with `--no-beat-this` / `--no-advanced-beats`. Desktop uses the upstream Python runtime. Android uses the pinned, digest-verified FP32 ExecuTorch `small0` program from immutable Hugging Face catalog revision `895b249c4ccabaedc0770b12935c2b7b2f60e145` (`beat-this/beat-this-small0.pte`, 9,820,680 bytes, SHA-256 `03b512e135edeb4f4644a7f05fa13ae20ba676484997548f81118fec13d42293`). Default packages omit beat-this checkpoints. At first use Android downloads and verifies this program. Desktop downloads and verifies the original JKU checkpoint from its pinned TuneForge Hugging Face revision. The explicit local/dev `--model-bundle` option embeds the same Android program or desktop checkpoint. Its verified availability does not grant redistribution approval for publishable artifacts.
 
 ### ExecuTorch Android 1.4.0
 
@@ -214,14 +219,20 @@ This file is the source of truth for dependency and model-weight distribution po
 ### lv-chordia / LV Chordia (Submission) backend and checkpoints
 
 - **License:** MIT for source and the five distributed checkpoints.
-- **Source:** <https://github.com/openmirlab/lv-chordia/tree/9d7de7bbf45efa6731ec8dc62d35280f141c0702>
+- **Source:** [Open MIR Lab package](https://github.com/openmirlab/lv-chordia/tree/9d7de7bbf45efa6731ec8dc62d35280f141c0702)
+  and the [original Music X Lab checkpoints](https://github.com/music-x-lab/ISMIR2019-Large-Vocabulary-Chord-Recognition/tree/481f4ce703f8822b99f4037e9104ba1760e21ea3).
 - **Notes:** The optional dependency is pinned to audited revision `9d7de7bbf45efa6731ec8dc62d35280f141c0702`, whose package metadata identifies LV Chordia 1.1.0. Normal desktop packages include one checkpoint set under `share/lv-chordia/cache_data`: five files totaling exactly 28,730,939 bytes. TuneForge validates exact names, sizes, and SHA-256 digests before deserialization. Missing or corrupt files fail closed and are repaired by reinstalling; no outbound fetch or user-cache lifecycle exists. `--no-lv-chordia` excludes both source/runtime bytes and checkpoint bytes. The refreshed default graph satisfies LV 1.1.0's NumPy 2.2.6+ and Torch 2.13+ requirements without global resolver overrides. Runtime dependency size must be reported separately from the 28,730,939 checkpoint bytes.
 
 ### openai-whisper / Whisper model weights
 
-- **License:** MIT for the upstream package/repository; review model-weight redistribution separately before publishing bundled weights.
+- **License:** OpenAI releases the upstream software and model weights under MIT.
 - **Source:** <https://github.com/openai/whisper>
-- **Notes:** Used for local lyrics transcription. Default release packaged desktop builds do not redistribute Whisper model weights. `pnpm setup:dev` preloads the default `turbo` model into the local TuneForge lyrics cache, and packaged apps reuse that cache when available or download on first use. Packages built with `--model-bundle` stage the required Whisper weights into the package so startup can seed the normal cache.
+- **Notes:** Desktop lyrics transcription uses OpenAI Whisper. `pnpm setup:dev` preloads
+  the default `turbo` model into the Test cache. Desktop apps reuse verified weights
+  in the active profile or download them from pinned TuneForge Hugging Face revisions.
+  Android downloads the verified GGML weight from the pinned URL in its package descriptor.
+  Desktop packages built with
+  `--model-bundle` include the selected weights for offline use on first launch.
 
 ### cryptography
 
@@ -356,7 +367,13 @@ This file is the source of truth for dependency and model-weight distribution po
 
 - **License:** Unlicense for whisper-rs; MIT for whisper.cpp
 - **Source:** <https://codeberg.org/tazz4843/whisper-rs> and <https://github.com/ggml-org/whisper.cpp>
-- **Notes:** Android builds prepare checksum-pinned `whisper-rs-sys` 0.15.0 source in isolated build storage and apply the maintained DTW/Vulkan patch. Local lyrics use the full upstream `large-v3-turbo` GGML artifact at immutable revision `98aa99a0a9db05ae2342309f5096248665f7cba3`, expected size 1,624,555,275 bytes and SHA-256 `1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69`. Default packages do not redistribute these weights; the app downloads and verifies them on first use.
+- **Notes:** Android builds prepare checksum-pinned `whisper-rs-sys` 0.15.0 source
+  in isolated build storage and apply the maintained DTW/Vulkan patch. Android
+  lyrics use the upstream unquantized `large-v3-turbo` GGML model. Android
+  packages carry a model descriptor, and the app downloads and verifies the
+  weights on first use with or without `--model-bundle`. The model's pinned URL,
+  revision, size, and SHA-256 are recorded in the
+  [app model catalog](./apps/backend/app/model-catalog.json).
 
 ### Khronos Vulkan-Headers 1.4.357.0
 

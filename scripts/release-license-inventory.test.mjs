@@ -61,8 +61,10 @@ test("model policy documents default no-bundle packaging and explicit bundle com
     ),
   );
   assert.ok(checklist.modelPolicy.onnxPackageCommands.every((entry) => entry.command.includes("--crema-onnx")));
-  assert.ok(checklist.modelPolicy.cachePaths.includes("~/.cache/torch/hub/checkpoints"));
-  assert.ok(checklist.modelPolicy.cachePaths.includes("~/.cache/whisper"));
+  assert.deepEqual(checklist.modelPolicy.cachePaths, [
+    "$TUNEFORGE_DATA_DIR/cache/models/v1/<family>/<artifact-id>",
+    "Android Context.getFilesDir()/cache/models/v1/<family>/<artifact-id>",
+  ]);
   assert.ok(checklist.modelPolicy.explicitBundleSourceCount > 0);
   assert.ok(checklist.modelPolicy.explicitBundleBytes > 0);
   assert.equal(checklist.modelPolicy.cremaOnnxBundleSourceCount, 2);

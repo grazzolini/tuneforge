@@ -55,8 +55,6 @@ finish-args:
   - --filesystem=xdg-run/pipewire-0
   - --share=network
   - --filesystem=xdg-data/tuneforge:create
-  - --filesystem=xdg-cache/torch:create
-  - --filesystem=xdg-cache/whisper:create
   - --talk-name=org.freedesktop.portal.Desktop
   - --talk-name=org.freedesktop.portal.Documents
   - --system-talk-name=org.freedesktop.login1
@@ -64,8 +62,6 @@ finish-args:
   - --env=TUNEFORGE_DATA_DIR=~/.local/share/tuneforge
   - --env=TUNEFORGE_FFMPEG_PATH=/app/bin/ffmpeg
   - --env=TUNEFORGE_FFPROBE_PATH=/app/bin/ffprobe
-  - --env=TORCH_HOME=~/.cache/torch
-  - --env=TUNEFORGE_LYRICS_CACHE_DIR=~/.cache/whisper
 cleanup:
   - /bin/pnpm
   - /bin/pnpx

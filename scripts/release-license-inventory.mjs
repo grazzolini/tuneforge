@@ -435,10 +435,7 @@ export function buildReleaseLicenseInventory({
           command: "pnpm package:linux -- --crema-onnx --model-bundle",
         },
       ],
-      cachePrewarmCommand:
-        "cd apps/backend && uv run --locked --all-groups " +
-        "--extra advanced-chords --extra advanced-beats --extra lv-chordia " +
-        "python -m app.cli.prewarm_models --include-crema --include-beat-this --include-lv-chordia",
+      cachePrewarmCommand: "pnpm setup:dev",
       bundledDependencyWeights: {
         lvChordia: {
           checkpointBytes: LV_CHORDIA_CHECKPOINT_BYTES,
@@ -448,13 +445,8 @@ export function buildReleaseLicenseInventory({
         },
       },
       cachePaths: [
-        "$TUNEFORGE_DATA_DIR/cache/models/crema/0.2.0/895b249c4ccabaedc0770b12935c2b7b2f60e145",
-        "$TORCH_HOME/hub/checkpoints",
-        "$XDG_CACHE_HOME/torch/hub/checkpoints",
-        "~/.cache/torch/hub/checkpoints",
-        "$TUNEFORGE_LYRICS_CACHE_DIR",
-        "$XDG_CACHE_HOME/whisper",
-        "~/.cache/whisper",
+        "$TUNEFORGE_DATA_DIR/cache/models/v1/<family>/<artifact-id>",
+        "Android Context.getFilesDir()/cache/models/v1/<family>/<artifact-id>",
       ],
       packageBundlePaths: [
         "apps/desktop/src-tauri/resources/backend/models/bundle",

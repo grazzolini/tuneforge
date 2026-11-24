@@ -113,7 +113,7 @@ def test_verified_checkpoint_reuses_offline_cache_without_acquisition(
     monkeypatch.setattr(model, "_manifest_path", lambda: descriptor)
     monkeypatch.setattr(model, "_cached_path", lambda _checkpoint: cache)
     monkeypatch.setattr(model, "configured_stem_model_repo", lambda: None)
-    monkeypatch.setattr(model, "hf_hub_download", lambda *_args, **_kwargs: pytest.fail("unexpected download"))
+    monkeypatch.setattr(model, "install_model_files", lambda *_args, **_kwargs: pytest.fail("unexpected download"))
     checkpoint, path = resolve_drumsep_checkpoint(allow_download=False)
     assert path == cache and checkpoint.sha256 == sha
     assert resolve_drumsep_checkpoint(allow_download=True)[1] == cache
@@ -125,7 +125,7 @@ def test_verified_checkpoint_reuses_offline_cache_without_acquisition(
     def fail_offline(*_args, **_kwargs):
         raise RuntimeError("offline")
 
-    monkeypatch.setattr(model, "hf_hub_download", fail_offline)
+    monkeypatch.setattr(model, "install_model_files", fail_offline)
     with pytest.raises(RuntimeError, match="offline"):
         resolve_drumsep_checkpoint(allow_download=True)
     assert cache.read_bytes() == b"corrupt"

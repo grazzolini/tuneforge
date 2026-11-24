@@ -99,10 +99,8 @@ That command installs workspace dependencies, checks Tauri build prerequisites, 
 Python environment with the default desktop advanced engine dependencies, regenerates shared API
 contracts, and verifies/preloads the default local model caches. The first setup is heavy because it
 installs Demucs/Torch, ONNX Runtime Advanced Chords, and beat-this Advanced Beat Analysis, then
-downloads pinned Demucs YAML and safetensors files into the standard Hugging Face Hub cache, the
-default Whisper lyrics model into its upstream cache, and the beat-this `small0` checkpoint into the shared Torch
-checkpoint cache. Later worktrees verify file size and SHA-256 first, then skip model
-loaders/downloads when the cache is already valid.
+downloads pinned Demucs YAML and safetensors files, the default Whisper lyrics model, and the
+beat-this `small0` checkpoint into the Test profile's verified cache. Advanced Chords verifies its pinned Crema ONNX model and runtime state.
 
 Skip all model prewarm work when you only need non-ML development:
 
@@ -120,13 +118,14 @@ Prepare an explicit Demucs model repo for `TUNEFORGE_DEMUCS_MODEL_REPO` with
 `pnpm models:demucs:prepare`. Add `-- --cache-only` or set
 `TUNEFORGE_DEMUCS_CACHE_ONLY=1` to require already cached weights. Repositories use
 `<repo>/<model-id>/<pinned-revision>/<yaml-and-safetensors>`; legacy `.th` repositories are rejected.
-Use `-- --cache PATH` only to select an explicit Hugging Face Hub cache root.
+Use `-- --cache PATH` to select an explicit TuneForge Demucs family directory, such as
+`<test data root>/cache/models/v1/demucs`. The default cache-only command uses the same
+guarded Test profile as `pnpm setup:dev` and `pnpm dev`.
 
-Demucs uses Hugging Face's normal cache precedence: `HF_HUB_CACHE`, legacy
-`HUGGINGFACE_HUB_CACHE`, `HF_HOME/hub`, `XDG_CACHE_HOME/huggingface/hub`, then
-`~/.cache/huggingface/hub`. `TUNEFORGE_DATA_DIR` does not control the upstream Demucs,
-Whisper, or beat-this caches. Explicit local repos and packaged model bundles keep their
-separate verified layouts.
+Downloaded model files live in `cache/models/v1` under the active data root. Test and
+production each keep their own verified model files. First use may download weights again
+after updating. Existing Torch, Hugging Face, Whisper, and TuneForge model caches stay on disk.
+Explicit local repositories and packaged model bundles retain their verified layouts.
 
 Advanced Chords and Advanced Beat Analysis are default desktop development engines. Opt out of one
 or both advanced dependency stacks when testing fallback behavior or mobile/unsupported profiles:
@@ -232,7 +231,6 @@ Backend behavior is environment-driven. Full table is in [apps/backend/README.md
 | `TUNEFORGE_MODEL_BUNDLE_DIR` | unset | Optional packaged bundle; Demucs loads directly from it while other models seed their normal caches. |
 | `TUNEFORGE_LYRICS_MODEL` | `turbo` | Whisper model for lyrics transcription. |
 | `TUNEFORGE_LYRICS_DEVICE` | `auto` | `auto` / `cpu` / `mps` / `cuda`. |
-| `TUNEFORGE_LYRICS_CACHE_DIR` | upstream Whisper cache | Override where Whisper model weights are cached. |
 
 Default data directory:
 
@@ -292,10 +290,10 @@ weights, plus the beat-this `small0` checkpoint when beat-this dependencies are 
 [Third-party notices and release package policy](./THIRD_PARTY_NOTICES.md) for the dependency and
 model-weight policy.
 
-Production Linux Flatpak packages (`--release`) use host XDG data and model cache directories, so
-production packaged runs share `~/.local/share/tuneforge`, `~/.cache/torch`, and `~/.cache/whisper`
-with `pnpm dev --production-data`. Default Test packages isolate data, model caches, and sync
-under `~/.local/share/tuneforge-test`. Pass `--sandbox-data` to keep Flatpak app data private under
+Production Linux Flatpak packages (`--release`) share `~/.local/share/tuneforge`
+with `pnpm dev --production-data`. Model data lives below that directory's
+`cache/models/v1`. Default Test packages use `~/.local/share/tuneforge-test`.
+Pass `--sandbox-data` to keep Flatpak app data private under
 `/var/data/tuneforge-test` (Test) or `/var/data/tuneforge` (production).
 
 For faster Flatpak testing, skip the single-file bundle step:

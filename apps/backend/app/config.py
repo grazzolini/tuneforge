@@ -7,7 +7,6 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from app.storage_profile import default_data_root
-from app.utils.model_cache import whisper_cache_dir
 
 _ALLOWED_BACKEND_HOSTS = ("127.0.0.1", "localhost")
 _BACKEND_HOST_ERROR = "TUNEFORGE_HOST must be one of: 127.0.0.1, localhost."
@@ -94,11 +93,7 @@ def get_settings() -> Settings:
         ),
         lyrics_model=os.environ.get("TUNEFORGE_LYRICS_MODEL", "turbo"),
         lyrics_device=os.environ.get("TUNEFORGE_LYRICS_DEVICE", "auto"),
-        lyrics_cache_dir=Path(
-            os.environ.get("TUNEFORGE_LYRICS_CACHE_DIR", str(whisper_cache_dir()))
-        )
-        .expanduser()
-        .resolve(),
+        lyrics_cache_dir=cache_root / "models" / "v1" / "whisper",
         default_chord_backend=os.environ.get("TUNEFORGE_DEFAULT_CHORD_BACKEND", "crema-advanced"),
         runtime_platform=os.environ.get("TUNEFORGE_RUNTIME_PLATFORM", "desktop").strip().lower(),
         additional_cors_origins=_parse_additional_cors_origins(

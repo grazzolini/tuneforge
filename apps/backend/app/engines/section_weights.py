@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import os
-import shutil
 import stat
-import tempfile
 from hashlib import sha256
 from pathlib import Path
-from urllib.request import urlopen
 
-from app.utils.model_cache import ExpectedModelFile, torch_checkpoint_dir
+from app.utils.model_cache import (
+    ExpectedModelFile,
+    ModelArtifact,
+    expected_model_files,
+    install_model_files,
+)
 
 WEIGHT_REVISION = "379e5fd010b3fdd0ee8381ff8cbcfa51d70b5c19"
 WEIGHT_SIZE = 1400571
@@ -24,42 +26,20 @@ WEIGHTS = (
 )
 
 
+def _artifacts() -> tuple[ModelArtifact, ...]:
+    base = f"https://huggingface.co/taejunkim/allinone/resolve/{WEIGHT_REVISION}"
+    return tuple(ModelArtifact(name, WEIGHT_SIZE, digest, f"{base}/{name}") for name, digest in WEIGHTS)
+
+
 def section_weight_files() -> tuple[ExpectedModelFile, ...]:
-    root = torch_checkpoint_dir() / "tuneforge-all-in-one" / WEIGHT_REVISION
-    return tuple(ExpectedModelFile(name, root / name, WEIGHT_SIZE, digest) for name, digest in WEIGHTS)
+    return expected_model_files("all-in-one", _artifacts())
 
 
-def preload_section_weights(*, staging_dir: Path | None = None) -> tuple[Path, ...]:
-    """Download immutable original-author assets; verify before atomic publication."""
-    expected = section_weight_files()
-    for item in expected:
-        if _valid_section_weight(item):
-            continue
-        item.path.parent.mkdir(parents=True, exist_ok=True)
-        if shutil.disk_usage(item.path.parent).free < item.size + 1024 * 1024:
-            raise RuntimeError("Not enough disk space to cache the section model.")
-        descriptor, temporary = tempfile.mkstemp(prefix=".download-", dir=staging_dir or item.path.parent)
-        candidate = Path(temporary)
-        try:
-            with os.fdopen(descriptor, "wb") as output:
-                url = f"https://huggingface.co/taejunkim/allinone/resolve/{WEIGHT_REVISION}/{item.label}"
-                with urlopen(url, timeout=60) as response:
-                    remaining = item.size + 1
-                    while remaining and (chunk := response.read(min(65536, remaining))):
-                        output.write(chunk)
-                        remaining -= len(chunk)
-            if not _valid_section_weight(ExpectedModelFile(item.label, candidate, item.size, item.sha256)):
-                raise RuntimeError("Section model download failed byte verification.")
-            candidate.replace(item.path)
-        except Exception as exc:
-            # Another downloader may have completed while this one failed.
-            if not _valid_section_weight(item):
-                raise RuntimeError("Section model unavailable; connect once and retry, or run setup:dev.") from exc
-        finally:
-            candidate.unlink(missing_ok=True)
-    if not all(_valid_section_weight(item) for item in expected):
-        raise RuntimeError("Section model cache failed byte verification.")
-    return tuple(item.path for item in expected)
+def preload_section_weights() -> tuple[Path, ...]:
+    try:
+        return tuple(item.path for item in install_model_files("all-in-one", _artifacts()))
+    except RuntimeError as exc:
+        raise RuntimeError("Section model unavailable. Check your connection and retry section detection.") from exc
 
 
 def verified_section_weight_bytes(expected: ExpectedModelFile) -> bytes:
@@ -73,11 +53,3 @@ def verified_section_weight_bytes(expected: ExpectedModelFile) -> bytes:
     if len(payload) != expected.size or sha256(payload).hexdigest() != expected.sha256:
         raise ValueError("Invalid section checkpoint bytes.")
     return payload
-
-
-def _valid_section_weight(expected: ExpectedModelFile) -> bool:
-    try:
-        verified_section_weight_bytes(expected)
-    except OSError, ValueError:
-        return False
-    return True

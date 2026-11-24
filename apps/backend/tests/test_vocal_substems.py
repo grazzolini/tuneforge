@@ -499,7 +499,7 @@ def test_capability_and_verified_offline_cache(tmp_path, monkeypatch):
     monkeypatch.setattr(model, "_ASSETS", tuple(
         (name, len(data), file_sha256(root / name)) for name, data in fixtures.items()
     ))
-    monkeypatch.setattr(model, "urlopen", lambda *_args, **_kwargs: pytest.fail("unexpected download"))
+    monkeypatch.setattr(model, "install_model_files", lambda *_args, **_kwargs: pytest.fail("unexpected download"))
     assert model.vocal_substem_capabilities()["cached"] is True
     assert model.resolve_mega53(allow_download=False) == (root / model.MEGA53_WEIGHTS, root / model.MEGA53_CONFIG)
     (root / model.MEGA53_CONFIG).write_bytes(b"corrupt")

@@ -1,13 +1,12 @@
 from __future__ import annotations
 
 import json
-import os
-import shutil
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from app.engines.crema_onnx import MODEL_REVISION
+from app.engines.beat_this import BEAT_THIS_CHECKPOINT_SPECS
+from app.engines.crema_onnx import CREMA_ARTIFACTS, MODEL_REVISION
 from app.engines.crema_onnx import expected_model_files as expected_crema_onnx_files
 from app.engines.demucs_cache import (
     DEMUCS_MANIFEST_VERSION,
@@ -15,7 +14,8 @@ from app.engines.demucs_cache import (
     DemucsHfModel,
     read_demucs_hf_models,
 )
-from app.utils.model_cache import ExpectedModelFile, invalid_model_files, torch_checkpoint_dir
+from app.engines.lyrics import WHISPER_MODEL_CACHE_SPECS
+from app.utils.model_cache import ExpectedModelFile, ModelArtifact, install_model_files, invalid_model_files
 
 _MODEL_BUNDLE_LIST_FIELDS = (
     "torch_checkpoints",
@@ -31,25 +31,21 @@ def seed_model_bundle_caches(settings: Any) -> None:
         return
     resolved_bundle_dir = Path(bundle_dir)
     entries = _validated_manifest_entries(resolved_bundle_dir)
-    torch_entries = entries["torch_checkpoints"]
-
-    _seed_entries(
-        resolved_bundle_dir,
-        torch_entries,
-        torch_checkpoint_dir(),
-    )
-    _seed_entries(
-        resolved_bundle_dir,
-        entries["whisper_models"],
-        Path(settings.lyrics_cache_dir),
-    )
+    cache_root = Path(settings.cache_root) / "models" / "v1"
+    for field, family, artifacts in (
+        ("torch_checkpoints", "beat-this", BEAT_THIS_CHECKPOINT_SPECS.values()),
+        ("whisper_models", "whisper", WHISPER_MODEL_CACHE_SPECS.values()),
+    ):
+        canonical = {item.name: item for item in artifacts}
+        for entry in entries[field]:
+            expected = _expected_bundle_file(resolved_bundle_dir, entry)
+            item = canonical.get(expected.path.name)
+            if item is None or expected.size != item.size or expected.sha256 != item.sha256:
+                raise RuntimeError(f"Bundled {family} metadata does not match the model catalog")
+            _seed_artifacts(resolved_bundle_dir, (entry,), family, (item,), cache_root)
     crema_onnx_entries = entries["crema_onnx_files"]
     if crema_onnx_entries:
-        _seed_crema_onnx_entries(
-            resolved_bundle_dir,
-            crema_onnx_entries,
-            Path(settings.cache_root) / "models" / "crema" / "0.2.0" / MODEL_REVISION,
-        )
+        _seed_crema_onnx_entries(resolved_bundle_dir, crema_onnx_entries, cache_root)
 
 
 def demucs_model_bundle_repo(bundle_dir: Path) -> Path | None:
@@ -233,24 +229,21 @@ def _validate_optional_drumsep_checkpoint(bundle_dir: Path, manifest: Mapping[st
         raise RuntimeError("Model bundle contains unexpected DrumSep assets")
 
 
-def _seed_entries(bundle_dir: Path, entries: tuple[Mapping[str, Any], ...], cache_dir: Path) -> None:
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    for entry in entries:
-        expected = _expected_bundle_file(bundle_dir, entry)
-        invalid_source = invalid_model_files((expected,))
-        if invalid_source:
-            raise RuntimeError(f"Bundled model file is invalid: {invalid_source[0].path}")
-
-        destination = cache_dir / expected.path.name
-        destination_expected = ExpectedModelFile(
-            label=expected.label,
-            path=destination,
-            size=expected.size,
-            sha256=expected.sha256,
-        )
-        if not invalid_model_files((destination_expected,)):
-            continue
-        _copy_verified_model_file(expected, destination)
+def _seed_artifacts(
+    bundle_dir: Path,
+    entries: tuple[Mapping[str, Any], ...],
+    family: str,
+    artifacts: tuple[ModelArtifact, ...],
+    cache_root: Path,
+) -> None:
+    local = tuple(_expected_bundle_file(bundle_dir, entry) for entry in entries)
+    invalid = invalid_model_files(local)
+    if invalid:
+        raise RuntimeError(f"Bundled model file is invalid: {invalid[0].path}")
+    install_model_files(
+        family, artifacts, family_root=cache_root / family,
+        local_files={item.path.name: item.path for item in local},
+    )
 
 
 def _seed_crema_onnx_entries(
@@ -272,7 +265,7 @@ def _seed_crema_onnx_entries(
             or _required_string(entry, "sha256") != expected.sha256
         ):
             raise RuntimeError(f"Crema ONNX model bundle metadata is invalid: {name}")
-    _seed_entries(bundle_dir, entries, cache_dir)
+    _seed_artifacts(bundle_dir, entries, "crema", CREMA_ARTIFACTS, cache_dir)
 
 
 def _expected_bundle_file(bundle_dir: Path, entry: Mapping[str, Any]) -> ExpectedModelFile:
@@ -293,23 +286,3 @@ def _required_string(entry: Mapping[str, Any], key: str) -> str:
     if not isinstance(value, str) or not value:
         raise RuntimeError(f"Model bundle entry has invalid {key}")
     return value
-
-
-def _copy_verified_model_file(expected: ExpectedModelFile, destination: Path) -> None:
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    temp_path = destination.with_name(f".{destination.name}.{os.getpid()}.tmp")
-    temp_path.unlink(missing_ok=True)
-    try:
-        shutil.copy2(expected.path, temp_path)
-        temp_expected = ExpectedModelFile(
-            label=expected.label,
-            path=temp_path,
-            size=expected.size,
-            sha256=expected.sha256,
-        )
-        invalid_temp = invalid_model_files((temp_expected,))
-        if invalid_temp:
-            raise RuntimeError(f"Copied model file is invalid: {temp_path}")
-        temp_path.replace(destination)
-    finally:
-        temp_path.unlink(missing_ok=True)

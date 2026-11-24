@@ -243,117 +243,52 @@ def test_demucs_manifest_rejects_unsafe_model_ids(tmp_path: Path, model_id: str)
         read_demucs_hf_models(manifest_path, model_ids=(model_id,))
 
 
-def test_demucs_hf_prewarm_downloads_missing_files_and_warm_cache_skips_network(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
+def test_demucs_prewarm_downloads_exact_files_then_uses_offline_cache(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ):
     from app.engines import demucs_cache
+    from app.utils import model_cache
 
     manifest_path, payloads = _write_hf_demucs_manifest(tmp_path)
-    cache_dir = tmp_path / "hf-cache"
-    calls: list[tuple[str, str, str, bool, Path]] = []
+    cache_dir = tmp_path / "profile-models"
+    calls: list[str] = []
 
-    def fake_try(repo_id: str, filename: str, *, revision: str, cache_dir: Path) -> str | object:
-        del repo_id, revision
-        path = cache_dir / filename
-        return str(path) if path.is_file() else object()
+    def fake_download(artifact, path, _cancelled):
+        calls.append(artifact.url)
+        path.write_bytes(payloads[artifact.name])
 
-    def fake_download(
-        repo_id: str,
-        filename: str,
-        *,
-        revision: str,
-        cache_dir: Path,
-        force_download: bool,
-    ) -> str:
-        calls.append((repo_id, filename, revision, force_download, cache_dir))
-        path = cache_dir / filename
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(payloads[filename])
-        return str(path)
-
-    monkeypatch.setattr(demucs_cache, "try_to_load_from_cache", fake_try)
-    monkeypatch.setattr(demucs_cache, "hf_hub_download", fake_download)
-
-    cold = demucs_cache.preload_demucs_hf_cache(
-        model_ids=("model-a",), manifest_path=manifest_path, cache_dir=cache_dir
-    )
-    warm = demucs_cache.preload_demucs_hf_cache(
-        model_ids=("model-a",), manifest_path=manifest_path, cache_dir=cache_dir
-    )
-
-    assert [result.cache_hit for result in cold] == [False]
-    assert [result.cache_hit for result in warm] == [True]
+    monkeypatch.setattr(model_cache, "_download_model", fake_download)
+    options = {"model_ids": ("model-a",), "manifest_path": manifest_path, "cache_dir": cache_dir}
+    assert [result.cache_hit for result in demucs_cache.preload_demucs_hf_cache(**options)] == [False]
+    assert [result.cache_hit for result in demucs_cache.preload_demucs_hf_cache(**options)] == [True]
     assert calls == [
-        ("fixture/model-a", "model-a.yaml", "a" * 40, False, cache_dir),
-        ("fixture/model-a", "sig-a.safetensors", "a" * 40, False, cache_dir),
+        f"https://huggingface.co/fixture/model-a/resolve/{'a' * 40}/{name}" for name in payloads
     ]
 
 
-def test_demucs_hf_prewarm_force_repairs_only_corrupt_file(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
+def test_demucs_prewarm_reuses_verified_group_members_when_repairing_corrupt_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ):
     from app.engines import demucs_cache
+    from app.utils import model_cache
 
     manifest_path, payloads = _write_hf_demucs_manifest(tmp_path)
-    cache_dir = tmp_path / "hf-cache"
-    cache_dir.mkdir()
-    (cache_dir / "model-a.yaml").write_bytes(payloads["model-a.yaml"])
-    (cache_dir / "sig-a.safetensors").write_bytes(b"corrupt")
-    calls: list[tuple[str, bool]] = []
+    cache_dir = tmp_path / "profile-models"
+    [model] = demucs_cache.read_demucs_hf_models(manifest_path, model_ids=("model-a",))
+    files = model_cache.expected_model_files("demucs", demucs_cache.demucs_artifacts(model), family_root=cache_dir)
+    files[0].path.parent.mkdir(parents=True)
+    files[0].path.write_bytes(payloads[files[0].path.name])
+    files[1].path.write_bytes(b"corrupt")
+    calls: list[str] = []
 
-    monkeypatch.setattr(
-        demucs_cache,
-        "try_to_load_from_cache",
-        lambda _repo, filename, **_kwargs: str(cache_dir / filename),
-    )
+    def fake_download(artifact, path, _cancelled):
+        calls.append(artifact.name)
+        path.write_bytes(payloads[artifact.name])
 
-    def fake_download(_repo: str, filename: str, *, force_download: bool, **_kwargs: object) -> str:
-        calls.append((filename, force_download))
-        (cache_dir / filename).write_bytes(payloads[filename])
-        return str(cache_dir / filename)
-
-    monkeypatch.setattr(demucs_cache, "hf_hub_download", fake_download)
-
-    demucs_cache.preload_demucs_hf_cache(
-        model_ids=("model-a",), manifest_path=manifest_path, cache_dir=cache_dir
-    )
-
-    assert calls == [("sig-a.safetensors", True)]
-
-
-def test_demucs_hf_default_cache_uses_hugging_face_defaults_without_cache_keyword(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-):
-    from app.engines import demucs_cache
-
-    manifest_path, payloads = _write_hf_demucs_manifest(tmp_path)
-    cached_paths: dict[str, Path] = {}
-    cache_call_options: list[dict[str, object]] = []
-    download_call_options: list[dict[str, object]] = []
-
-    def fake_try(_repo_id: str, filename: str, **options: object) -> str | object:
-        cache_call_options.append(options)
-        path = cached_paths.get(filename)
-        return str(path) if path else object()
-
-    def fake_download(_repo_id: str, filename: str, **options: object) -> str:
-        download_call_options.append(options)
-        path = tmp_path / filename
-        path.write_bytes(payloads[filename])
-        cached_paths[filename] = path
-        return str(path)
-
-    monkeypatch.setattr(demucs_cache, "try_to_load_from_cache", fake_try)
-    monkeypatch.setattr(demucs_cache, "hf_hub_download", fake_download)
-
-    result = demucs_cache.preload_demucs_hf_cache(model_ids=("model-a",), manifest_path=manifest_path)
-
-    assert result == (demucs_cache.DemucsPreloadResult(model_id="model-a", cache_hit=False),)
-    assert all("cache_dir" not in options for options in cache_call_options)
-    assert all("cache_dir" not in options for options in download_call_options)
+    monkeypatch.setattr(model_cache, "_download_model", fake_download)
+    demucs_cache.preload_demucs_hf_cache(model_ids=("model-a",), manifest_path=manifest_path, cache_dir=cache_dir)
+    assert calls == ["sig-a.safetensors"]
+    assert [item.path.read_bytes() for item in files] == list(payloads.values())
 
 
 @pytest.mark.parametrize(
@@ -557,87 +492,53 @@ def test_demucs_runtime_has_no_legacy_loader_or_fbaipublic_fallback():
     assert "weights_only=False" not in source
 
 
-def test_whisper_model_cache_verifier_uses_configured_model_spec(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
+@pytest.mark.parametrize("family", ["whisper", "beat-this"])
+def test_model_cache_verifier_uses_catalog_spec(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, family: str,
 ):
-    from app.engines.lyrics import (
-        WHISPER_MODEL_CACHE_SPECS,
-        WhisperModelCacheSpec,
-        invalid_whisper_model_cache_files,
-    )
+    from app.engines import beat_this, lyrics
+    from app.utils.model_cache import ModelArtifact
 
-    payload = b"whisper-fixture"
-    monkeypatch.setitem(
-        WHISPER_MODEL_CACHE_SPECS,
-        "fixture",
-        WhisperModelCacheSpec(
-            file_name="fixture.pt",
-            size=len(payload),
-            sha256=hashlib.sha256(payload).hexdigest(),
-        ),
-    )
-    (tmp_path / "fixture.pt").write_bytes(payload)
-
-    invalid_files = invalid_whisper_model_cache_files("fixture", cache_dir=tmp_path)
-
-    assert invalid_files == ()
+    payload = b"verified fixture"
+    item = ModelArtifact("fixture.pt", len(payload), hashlib.sha256(payload).hexdigest(), "https://example.invalid")
+    if family == "whisper":
+        monkeypatch.setitem(lyrics.WHISPER_MODEL_CACHE_SPECS, "fixture", item)
+        path = lyrics.expected_whisper_model_cache_file("fixture").path
+        invalid = lyrics.invalid_whisper_model_cache_files
+    else:
+        monkeypatch.setitem(beat_this.BEAT_THIS_CHECKPOINT_SPECS, "fixture", item)
+        path = beat_this.expected_beat_this_checkpoint_file("fixture").path
+        invalid = beat_this.invalid_beat_this_checkpoint_cache_files
+    path.parent.mkdir(parents=True)
+    path.write_bytes(payload)
+    assert path.parent.name == item.sha256
+    assert invalid("fixture") == ()
 
 
-def test_beat_this_model_cache_verifier_uses_torch_checkpoint_spec(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-):
-    from app.engines.beat_this import (
-        BEAT_THIS_CHECKPOINT_SPECS,
-        BeatThisCheckpointSpec,
-        invalid_beat_this_checkpoint_cache_files,
-    )
-
-    payload = b"beat-this-fixture"
-    checkpoint_dir = tmp_path / "checkpoints"
-    checkpoint_dir.mkdir()
-    monkeypatch.setitem(
-        BEAT_THIS_CHECKPOINT_SPECS,
-        "fixture",
-        BeatThisCheckpointSpec(
-            file_name="beat_this-fixture.ckpt",
-            size=len(payload),
-            sha256=hashlib.sha256(payload).hexdigest(),
-        ),
-    )
-    (checkpoint_dir / "beat_this-fixture.ckpt").write_bytes(payload)
-
-    invalid_files = invalid_beat_this_checkpoint_cache_files("fixture", checkpoint_dir=checkpoint_dir)
-
-    assert invalid_files == ()
-
-
-def test_whisper_default_cache_uses_upstream_location(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+def test_whisper_cache_ignores_legacy_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     from app.config import get_settings
 
-    monkeypatch.delenv("TUNEFORGE_LYRICS_CACHE_DIR", raising=False)
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
-    get_settings.cache_clear()
-
-    try:
-        assert get_settings().lyrics_cache_dir == tmp_path / "xdg-cache" / "whisper"
-    finally:
-        get_settings.cache_clear()
+    monkeypatch.setenv("TUNEFORGE_LYRICS_CACHE_DIR", "~/old-lyrics-cache")
+    settings = get_settings()
+    assert settings.lyrics_cache_dir == settings.data_root / "cache/models/v1/whisper"
 
 
-def test_whisper_cache_override_expands_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    from app.config import get_settings
+def _bundle_fixture_pins(monkeypatch):
+    from app.utils import model_bundle
+    from app.utils.model_cache import ModelArtifact
 
-    home = tmp_path / "home"
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("TUNEFORGE_LYRICS_CACHE_DIR", "~/lyrics-cache")
-    get_settings.cache_clear()
+    pairs = (
+        (model_bundle.BEAT_THIS_CHECKPOINT_SPECS, "small0", "model.ckpt", b"torch-model"),
+        (model_bundle.WHISPER_MODEL_CACHE_SPECS, "turbo", "lyrics.pt", b"whisper-model"),
+    )
+    for records, key, name, content in pairs:
+        item = ModelArtifact(name, len(content), hashlib.sha256(content).hexdigest(), "https://example.invalid")
+        monkeypatch.setitem(records, key, item)
 
-    try:
-        assert get_settings().lyrics_cache_dir == home / "lyrics-cache"
-    finally:
-        get_settings.cache_clear()
+
+def _bundle_fixture_cache_path(cache_root: Path, family: str, name: str, content: bytes) -> Path:
+    return cache_root / "models" / "v1" / family / hashlib.sha256(content).hexdigest() / name
 
 
 def test_model_bundle_seeds_missing_caches(
@@ -646,6 +547,7 @@ def test_model_bundle_seeds_missing_caches(
 ):
     from app.utils.model_bundle import seed_model_bundle_caches
 
+    _bundle_fixture_pins(monkeypatch)
     bundle_dir = tmp_path / "bundle"
     torch_source = bundle_dir / "torch" / "hub" / "checkpoints" / "model.ckpt"
     whisper_source = bundle_dir / "whisper" / "lyrics.pt"
@@ -658,16 +560,16 @@ def test_model_bundle_seeds_missing_caches(
         torch_payload=b"torch-model",
         whisper_payload=b"whisper-model",
     )
-    torch_home = tmp_path / "torch-home"
-    lyrics_cache = tmp_path / "lyrics"
-    monkeypatch.setenv("TORCH_HOME", str(torch_home))
+    cache_root = tmp_path / "cache"
 
     seed_model_bundle_caches(
-        SimpleNamespace(model_bundle_dir=bundle_dir, lyrics_cache_dir=lyrics_cache)
+        SimpleNamespace(model_bundle_dir=bundle_dir, cache_root=cache_root)
     )
 
-    assert (torch_home / "hub" / "checkpoints" / "model.ckpt").read_bytes() == b"torch-model"
-    assert (lyrics_cache / "lyrics.pt").read_bytes() == b"whisper-model"
+    beat = _bundle_fixture_cache_path(cache_root, "beat-this", "model.ckpt", b"torch-model")
+    whisper = _bundle_fixture_cache_path(cache_root, "whisper", "lyrics.pt", b"whisper-model")
+    assert beat.read_bytes() == b"torch-model"
+    assert whisper.read_bytes() == b"whisper-model"
 
 
 def test_model_bundle_seeds_exact_crema_onnx_files(
@@ -676,8 +578,9 @@ def test_model_bundle_seeds_exact_crema_onnx_files(
 ):
     from app.engines import crema_onnx
     from app.utils import model_bundle
-    from app.utils.model_cache import ExpectedModelFile
+    from app.utils.model_cache import ModelArtifact, expected_model_files
 
+    _bundle_fixture_pins(monkeypatch)
     bundle_dir = tmp_path / "bundle"
     relative_root = Path("crema") / "0.2.0" / crema_onnx.MODEL_REVISION
     payloads = {
@@ -700,19 +603,12 @@ def test_model_bundle_seeds_exact_crema_onnx_files(
     (bundle_dir / "whisper" / "lyrics.pt").write_bytes(b"whisper-model")
     cache_root = tmp_path / "cache"
 
-    def expected_files(root: Path) -> tuple[ExpectedModelFile, ...]:
-        return tuple(
-            ExpectedModelFile(
-                label=f"fixture {name}",
-                path=root / name,
-                size=len(payload),
-                sha256=hashlib.sha256(payload).hexdigest(),
-            )
-            for name, payload in payloads.items()
-        )
-
-    monkeypatch.setattr(model_bundle, "expected_crema_onnx_files", expected_files)
-    monkeypatch.setenv("TORCH_HOME", str(tmp_path / "torch-home"))
+    pins = tuple(
+        ModelArtifact(name, len(payload), hashlib.sha256(payload).hexdigest(), "https://example.invalid")
+        for name, payload in payloads.items()
+    )
+    monkeypatch.setattr(model_bundle, "CREMA_ARTIFACTS", pins)
+    monkeypatch.setattr(crema_onnx, "CREMA_ARTIFACTS", pins)
 
     model_bundle.seed_model_bundle_caches(
         SimpleNamespace(
@@ -722,7 +618,10 @@ def test_model_bundle_seeds_exact_crema_onnx_files(
         )
     )
 
-    destination = cache_root / "models" / "crema" / "0.2.0" / crema_onnx.MODEL_REVISION
+    [model, _state] = expected_model_files(
+        "crema", pins, family_root=cache_root / "models/v1/crema"
+    )
+    destination = model.path.parent
     assert {path.name: path.read_bytes() for path in destination.iterdir()} == payloads
 
 
@@ -732,12 +631,12 @@ def test_prepare_model_bundle_includes_crema_onnx_only_when_requested(
 ):
     from app.cli import prepare_model_bundle as bundle_cli
 
-    monkeypatch.setattr(bundle_cli, "_prepare_demucs_entries", lambda _output: [])
-    monkeypatch.setattr(bundle_cli, "_prepare_whisper_entries", lambda _output, _models: [])
+    monkeypatch.setattr(bundle_cli, "_prepare_demucs_entries", lambda _output, _source_cache: [])
+    monkeypatch.setattr(bundle_cli, "_prepare_whisper_entries", lambda _output, _models, _source_cache: [])
     monkeypatch.setattr(
         bundle_cli,
         "_prepare_crema_onnx_entries",
-        lambda _output: [{"file_name": "crema.onnx"}],
+        lambda _output, _source_cache: [{"file_name": "crema.onnx"}],
     )
 
     without_onnx = tmp_path / "without-onnx"
@@ -761,6 +660,7 @@ def test_model_bundle_skips_valid_cache(
 ):
     from app.utils import model_bundle
 
+    _bundle_fixture_pins(monkeypatch)
     bundle_dir = tmp_path / "bundle"
     torch_source = bundle_dir / "torch" / "hub" / "checkpoints" / "model.ckpt"
     whisper_source = bundle_dir / "whisper" / "lyrics.pt"
@@ -773,12 +673,10 @@ def test_model_bundle_skips_valid_cache(
         torch_payload=b"torch-model",
         whisper_payload=b"whisper-model",
     )
-    torch_home = tmp_path / "torch-home"
-    lyrics_cache = tmp_path / "lyrics"
-    destination = torch_home / "hub" / "checkpoints" / "model.ckpt"
+    cache_root = tmp_path / "cache"
+    destination = _bundle_fixture_cache_path(cache_root, "beat-this", "model.ckpt", b"torch-model")
     destination.parent.mkdir(parents=True)
     destination.write_bytes(b"torch-model")
-    monkeypatch.setenv("TORCH_HOME", str(torch_home))
 
     calls: list[Path] = []
 
@@ -786,10 +684,11 @@ def test_model_bundle_skips_valid_cache(
         calls.append(Path(source))
         destination_path.write_bytes(Path(source).read_bytes())
 
-    monkeypatch.setattr(model_bundle.shutil, "copy2", fake_copy2)
+    from app.utils import model_cache
+    monkeypatch.setattr(model_cache.shutil, "copyfile", fake_copy2)
 
     model_bundle.seed_model_bundle_caches(
-        SimpleNamespace(model_bundle_dir=bundle_dir, lyrics_cache_dir=lyrics_cache)
+        SimpleNamespace(model_bundle_dir=bundle_dir, cache_root=cache_root)
     )
 
     assert calls == [whisper_source]
@@ -802,6 +701,7 @@ def test_model_bundle_replaces_invalid_cache(
 ):
     from app.utils.model_bundle import seed_model_bundle_caches
 
+    _bundle_fixture_pins(monkeypatch)
     bundle_dir = tmp_path / "bundle"
     torch_source = bundle_dir / "torch" / "hub" / "checkpoints" / "model.ckpt"
     whisper_source = bundle_dir / "whisper" / "lyrics.pt"
@@ -814,25 +714,24 @@ def test_model_bundle_replaces_invalid_cache(
         torch_payload=b"torch-model",
         whisper_payload=b"whisper-model",
     )
-    torch_home = tmp_path / "torch-home"
-    torch_destination = torch_home / "hub" / "checkpoints" / "model.ckpt"
+    cache_root = tmp_path / "cache"
+    torch_destination = _bundle_fixture_cache_path(cache_root, "beat-this", "model.ckpt", b"torch-model")
     torch_destination.parent.mkdir(parents=True)
     torch_destination.write_bytes(b"stale")
-    lyrics_cache = tmp_path / "lyrics"
-    monkeypatch.setenv("TORCH_HOME", str(torch_home))
 
     seed_model_bundle_caches(
-        SimpleNamespace(model_bundle_dir=bundle_dir, lyrics_cache_dir=lyrics_cache)
+        SimpleNamespace(model_bundle_dir=bundle_dir, cache_root=cache_root)
     )
 
     assert torch_destination.read_bytes() == b"torch-model"
 
 
-def test_model_bundle_rejects_missing_bundled_file(tmp_path: Path):
+def test_model_bundle_rejects_missing_bundled_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from app.utils.model_bundle import seed_model_bundle_caches
 
     bundle_dir = tmp_path / "bundle"
     bundle_dir.mkdir()
+    _bundle_fixture_pins(monkeypatch)
     _write_model_bundle_manifest(
         bundle_dir,
         torch_payload=b"torch-model",
@@ -841,7 +740,7 @@ def test_model_bundle_rejects_missing_bundled_file(tmp_path: Path):
 
     with pytest.raises(RuntimeError, match="Bundled model file is invalid"):
         seed_model_bundle_caches(
-            SimpleNamespace(model_bundle_dir=bundle_dir, lyrics_cache_dir=tmp_path / "lyrics")
+            SimpleNamespace(model_bundle_dir=bundle_dir, cache_root=tmp_path / "cache")
         )
 
 
@@ -1022,7 +921,8 @@ def test_model_bundle_v2_validates_demucs_in_place_without_copying(
     monkeypatch.setattr(model_bundle, "read_demucs_hf_models", lambda: (fixture_model,))
     monkeypatch.setenv("TORCH_HOME", str(tmp_path / "torch-home"))
     copied: list[Path] = []
-    monkeypatch.setattr(model_bundle.shutil, "copy2", lambda source, _dest: copied.append(Path(source)))
+    from app.utils import model_cache
+    monkeypatch.setattr(model_cache.shutil, "copyfile", lambda source, _dest: copied.append(Path(source)))
     (bundle_dir / "manifest.json").write_text(
         json.dumps(
             {

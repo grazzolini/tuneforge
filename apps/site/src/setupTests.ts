@@ -9,6 +9,9 @@ Object.defineProperty(HTMLMediaElement.prototype, "pause", {
 if (!HTMLDialogElement.prototype.showModal) {
   HTMLDialogElement.prototype.showModal = function showModal() {
     this.setAttribute("open", "");
+    const initialFocus = this.querySelector<HTMLElement>("[autofocus]")
+      ?? this.querySelector<HTMLElement>("button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex=\"-1\"])");
+    initialFocus?.focus();
   };
 }
 

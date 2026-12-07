@@ -1,5 +1,6 @@
 use realfft::RealFftPlanner;
-use rubato::{FftFixedInOut, Resampler};
+use rubato::audioadapter_buffers::direct::InterleavedSlice;
+use rubato::{Fft, FixedSync, Resampler, WindowFunction};
 use serde_json::{json, Value};
 
 use super::decode::DecodedAudio;
@@ -184,39 +185,27 @@ fn resample_bandlimited(samples: &[f32], input_rate: u32, output_rate: u32) -> R
     if input_rate == output_rate {
         return Ok(samples.to_vec());
     }
-    let mut resampler = FftFixedInOut::<f32>::new(input_rate as usize, output_rate as usize, 2_048, 1)
-        .map_err(|error| format!("Advanced Beat Analysis resampler setup failed: {error}"))?;
-    let input_frames = resampler.input_frames_next();
-    let output_frames = resampler.output_frames_max();
-    let delay = resampler.output_delay();
-    let mut output = vec![Vec::new()];
-    let mut offset = 0;
-    while samples.len().saturating_sub(offset) >= input_frames {
-        let chunk = [&samples[offset..offset + input_frames]];
-        let frames = resampler
-            .process(&chunk, None)
-            .map_err(|error| format!("Advanced Beat Analysis resampling failed: {error}"))?;
-        output[0].extend_from_slice(&frames[0]);
-        offset += input_frames;
-    }
-    if offset < samples.len() {
-        let chunk = [&samples[offset..]];
-        let frames = resampler
-            .process_partial(Some(&chunk), None)
-            .map_err(|error| format!("Advanced Beat Analysis resampling failed: {error}"))?;
-        output[0].extend_from_slice(&frames[0]);
-    }
-    let flushed = resampler
-        .process_partial::<&[f32]>(None, None)
-        .map_err(|error| format!("Advanced Beat Analysis resampling flush failed: {error}"))?;
-    output[0].extend_from_slice(&flushed[0]);
+    let mut resampler = Fft::<f32>::new_custom(
+        input_rate as usize,
+        output_rate as usize,
+        2_048,
+        1,
+        1,
+        WindowFunction::BlackmanHarris2,
+        FixedSync::Both,
+    )
+    .map_err(|error| format!("Advanced Beat Analysis resampler setup failed: {error}"))?;
+    let input = InterleavedSlice::new(samples, 1, samples.len())
+        .map_err(|error| format!("Advanced Beat Analysis resampling input failed: {error}"))?;
+    let mut output = resampler
+        .process_all(&input, samples.len(), None)
+        .map_err(|error| format!("Advanced Beat Analysis resampling failed: {error}"))?
+        .take_data();
+
+    // Rubato rounds the output length up. Preserve the preprocessing frame count.
     let expected = samples.len() * output_rate as usize / input_rate as usize;
-    let start = delay.min(output[0].len());
-    let end = (start + expected).min(output[0].len());
-    let mut trimmed = output[0][start..end].to_vec();
-    trimmed.resize(expected, 0.0);
-    debug_assert!(output_frames > 0);
-    Ok(trimmed)
+    output.truncate(expected);
+    Ok(output)
 }
 
 fn reflected_sample(samples: &[f32], index: isize) -> f32 {

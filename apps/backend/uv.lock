@@ -1095,7 +1095,7 @@ wheels = [
 
 [[package]]
 name = "onnxruntime"
-version = "1.29.0"
+version = "1.32.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "flatbuffers" },
@@ -1104,9 +1104,9 @@ dependencies = [
     { name = "protobuf" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ff/a3/718e1b83096a1bc7b0fc8014c23d4cf795559fe666961cfac4fc038a4871/onnxruntime-1.29.0-cp314-cp314-macosx_14_0_arm64.whl", hash = "sha256:e74b278af1d949876f5d91d1268fd6c680e79f2bac194967394eaba9fdf69e7e", size = 21431104, upload-time = "2026-08-17T22:54:20.118Z" },
-    { url = "https://files.pythonhosted.org/packages/65/54/9f197c578d3d3d7bea16971e233e5483981228eec73748585cf7b5933403/onnxruntime-1.29.0-cp314-cp314-manylinux_2_28_x86_64.whl", hash = "sha256:6c0c37b92f67ed68dd36221ce0403e1d9bd4f7efce724439978a2597848530e5", size = 23136994, upload-time = "2026-08-17T22:54:26.321Z" },
-    { url = "https://files.pythonhosted.org/packages/60/21/d0c04b561b46e9bff89b5f500fb7415b8ca0669f7902204f76ab06bb0c7e/onnxruntime-1.29.0-cp314-cp314t-manylinux_2_28_x86_64.whl", hash = "sha256:1ea91cef3b971506e51ae9c37c16d027774ec64994a524ec1bdfb027d68a9832", size = 23138547, upload-time = "2026-08-17T22:54:37.491Z" },
+    { url = "https://files.pythonhosted.org/packages/39/d7/2aaaf8e62912c222cbda5779ffacbea026e4953682680ca3eddd41075774/onnxruntime-1.32.0-cp314-cp314-macosx_14_0_arm64.whl", hash = "sha256:ab327b736552324af8d2a38bef5a65ed773f67184a36ff642beec7f5b4e9b03f", size = 22520362, upload-time = "2026-11-13T11:06:52.067Z" },
+    { url = "https://files.pythonhosted.org/packages/94/b5/cd55e7f1dfcf2e5fbf3a6915a8c6b4cf81df091e81de2db40e58357ffba4/onnxruntime-1.32.0-cp314-cp314-manylinux_2_28_x86_64.whl", hash = "sha256:48b878f9551d465aa79ee94ecaf49a1f6b5d27f2975efa775ded374db14d0af1", size = 27780528, upload-time = "2026-11-13T11:07:03.379Z" },
+    { url = "https://files.pythonhosted.org/packages/c2/db/80ef2ff511eb24c21eebea2649a4d2db611107fb35171bf4fd2515ae1070/onnxruntime-1.32.0-cp314-cp314t-manylinux_2_28_x86_64.whl", hash = "sha256:b224d11cfaecc95b85bdbd69f1673a984c7879af5823bb3ff377b9cb90b176fc", size = 27798510, upload-time = "2026-11-13T11:07:15.734Z" },
 ]
 
 [[package]]
@@ -1359,15 +1359,15 @@ wheels = [
 
 [[package]]
 name = "rotary-embedding-torch"
-version = "0.9.1"
+version = "0.9.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "einops" },
     { name = "torch" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/fc/63/776d55b395aed9d2815afc1740056e919691d1be1ceee203d101d33d1674/rotary_embedding_torch-0.9.1.tar.gz", hash = "sha256:f43c39cd9c0aaa17d47e876db89a552a203dd8af35e7980f484ab7ad7ea8bf69", size = 13246, upload-time = "2026-06-20T23:39:14.667Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/42/45/a363e3848971bb77bfdbf02895f6d47e0db0b2eca19e3c256195c3511505/rotary_embedding_torch-0.9.2.tar.gz", hash = "sha256:5eb7c8e899af5fb3cfa24f9e5902663183ef77c9e3fa55f478d0de34d183431b", size = 13361, upload-time = "2026-11-07T14:09:09.22Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ea/63/ca681366df98d207876c6ad7761ef6910668c83ec766fd5a70c56b9c3567/rotary_embedding_torch-0.9.1-py3-none-any.whl", hash = "sha256:489ef53e21ab4c4eb35c0c97b551d724f5eea71c2bca39acb8fee8d88b142a76", size = 17423, upload-time = "2026-06-20T23:39:13.427Z" },
+    { url = "https://files.pythonhosted.org/packages/99/30/db962f3755fc0accdd164e3320e2116bd8d4c52b60ead7d65db3f1bfd3e6/rotary_embedding_torch-0.9.2-py3-none-any.whl", hash = "sha256:c57891f82e6d73981d46b08ea22e2944d217bc3b463612e336498c9f32d69d16", size = 17530, upload-time = "2026-11-07T14:09:08.104Z" },
 ]
 
 [[package]]
@@ -1691,21 +1691,21 @@ requires-dist = [
     { name = "all-in-one-infer", url = "https://github.com/openmirlab/all-in-one-infer/archive/da84f9606c10f1b8b605cce637426afeeafef227.tar.gz" },
     { name = "audioop-lts", marker = "python_full_version >= '3.13'", specifier = ">=0.2.2" },
     { name = "beat-this", marker = "extra == 'advanced-beats'", specifier = ">=1.1.0,<2.0.0" },
-    { name = "cryptography", specifier = ">=50.0.1,<51.0.0" },
+    { name = "cryptography", specifier = ">=50.0.1,<52.0.0" },
     { name = "demucs-infer", url = "https://github.com/openmirlab/demucs-infer/archive/4b79d5c756ce298503d90b0cca2abbc76c565416.tar.gz" },
     { name = "einops", specifier = "==0.8.2" },
     { name = "fastapi", specifier = ">=0.141.1,<1.0.0" },
-    { name = "huggingface-hub", specifier = ">=1.29.0,<2.0.0" },
+    { name = "huggingface-hub", specifier = ">=1.29.0,<3.0.0" },
     { name = "librosa", specifier = ">=1.0.0,<2.0.0" },
     { name = "lv-chordia", marker = "extra == 'lv-chordia'", url = "https://github.com/openmirlab/lv-chordia/archive/9d7de7bbf45efa6731ec8dc62d35280f141c0702.tar.gz" },
     { name = "madmom-infer", url = "https://github.com/openmirlab/madmom-infer/archive/a9ed04ec942dd6ec5309df7ce7f3783d1bb42575.tar.gz" },
     { name = "numpy", specifier = ">=2.5.2,<3.0.0" },
-    { name = "onnxruntime", marker = "extra == 'advanced-chords'", specifier = "==1.29.0" },
-    { name = "onnxruntime", marker = "extra == 'advanced-chords-onnx'", specifier = "==1.29.0" },
+    { name = "onnxruntime", marker = "extra == 'advanced-chords'", specifier = "==1.32.0" },
+    { name = "onnxruntime", marker = "extra == 'advanced-chords-onnx'", specifier = "==1.32.0" },
     { name = "openai-whisper", specifier = ">=20250625,<20260000" },
     { name = "pydantic", specifier = ">=2.13.4,<3.0.0" },
     { name = "pyyaml", specifier = "==6.0.4" },
-    { name = "rotary-embedding-torch", specifier = "==0.9.1" },
+    { name = "rotary-embedding-torch", specifier = "==0.9.2" },
     { name = "safetensors", specifier = "==0.8.0" },
     { name = "soundfile", specifier = ">=0.14.0,<1.0.0" },
     { name = "sqlalchemy", specifier = ">=2.0.52,<3.0.0" },
@@ -1731,7 +1731,7 @@ dev = [
     { name = "hatchling", specifier = ">=1.32.0,<2.0.0" },
     { name = "httpx", specifier = ">=0.28.1,<1.0.0" },
     { name = "mypy", specifier = ">=2.3.1,<3.0.0" },
-    { name = "pillow", specifier = ">=11.0.0,<13.0.0" },
+    { name = "pillow", specifier = ">=11.0.0,<14.0.0" },
     { name = "pytest", specifier = ">=9.1.1,<10.0.0" },
     { name = "ruff", specifier = ">=0.16.5,<1.0.0" },
     { name = "wheel", specifier = ">=0.48.0,<1.0.0" },

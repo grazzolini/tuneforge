@@ -282,8 +282,8 @@ fn beat_this_preprocessing_provenance() -> Value {
         "id": "beat-this-logmel-chunk-v1",
         "resampler": {
             "library": "rubato",
-            "version": "0.16.2",
-            "method": "FftFixedInOut",
+            "version": "5.1.0",
+            "method": "Fft(FixedSync::Both)",
         },
         "sample_rate_hz": 22_050,
         "log_mel": {
@@ -1967,7 +1967,7 @@ mod tuning_tests {
             stored["preprocessing"],
             beat_this_preprocessing_provenance()
         );
-        assert_eq!(stored["preprocessing"]["resampler"]["version"], "0.16.2");
+        assert_eq!(stored["preprocessing"]["resampler"]["version"], "5.1.0");
         assert_eq!(stored["preprocessing"]["sample_rate_hz"], 22_050);
         let metadata: String = reopened
             .query_row(

@@ -64,7 +64,7 @@ function assertMutationsFail(relativePath, mutations, expected) {
 
 test("repository satisfies CI image policy", () => {
   assert.deepEqual(validateCiImagePolicy(repositoryRoot), {
-    playwrightVersion: "1.62.1",
+    playwrightVersion: "1.65.2",
     image: "ghcr.io/grazzolini/tuneforge-ci",
   });
 });
@@ -72,8 +72,8 @@ test("repository satisfies CI image policy", () => {
 test("Playwright drift requires an image dependency review", (context) => {
   const root = fixture();
   context.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  replace(root, "apps/desktop/package.json", "^1.62.1", "^1.63.0");
-  replace(root, "pnpm-lock.yaml", "1.62.1", "1.63.0");
+  replace(root, "apps/desktop/package.json", "^1.65.2", "^1.66.0");
+  replace(root, "pnpm-lock.yaml", "1.65.2", "1.66.0");
 
   assert.throws(() => validateCiImagePolicy(root), /PLAYWRIGHT_VERSION must be reviewed/);
 });
@@ -83,7 +83,7 @@ test("Playwright dependency review requires the exact Noble package set", (conte
   context.after(() => fs.rmSync(root, { recursive: true, force: true }));
   replace(root, ".github/ci/Dockerfile", "libxkbcommon0 libxrandr2", "libxkbcommon0");
 
-  assert.throws(() => validateCiImagePolicy(root), /exact reviewed Playwright 1\.62\.1 Noble/);
+  assert.throws(() => validateCiImagePolicy(root), /exact reviewed Playwright 1\.65\.2 Noble/);
 });
 
 test("Rust bindgen requires libclang-dev in the CI image", (context) => {

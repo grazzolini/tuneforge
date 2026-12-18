@@ -73,7 +73,7 @@ manifest digest and Docker config image ID retain their distinct meanings.
 - FFmpeg binaries: the build fails unless `/usr/bin/ffmpeg` and
   `/usr/bin/ffprobe` match the SHA-256 values pinned in `Dockerfile`.
 - Playwright: Ubuntu 24.04 Chromium system dependencies reviewed against
-  Playwright `1.62.1`. Chromium itself remains a job-time download.
+  Playwright `1.65.2`. Chromium itself remains a job-time download.
 - Tauri: the GTK, WebKitGTK, ALSA, PipeWire/SPA, AppIndicator, SVG, XDo, and OpenSSL
   development packages needed by native Rust checks, plus
   `libclang-dev` for Rust bindgen.

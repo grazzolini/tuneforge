@@ -153,7 +153,7 @@ ARG FFMPEG_DEB_URL=https://archive.ubuntu.com/ubuntu/pool/universe/f/ffmpeg/ffmp
 ARG FFMPEG_DEB_SHA256=1a23baace5f2688a47e28119aedae6993cd638e6279a7227dfc52d9a337a1c17
 ARG FFMPEG_SHA256=ed16af623947494a72e284b6eb8ff225f2da22b38b5d5069c2fd4b4ba3384e41
 ARG FFPROBE_SHA256=272f6ebc634a63d9c8b4ca68e964119d980f25154e5aa2c35e5487da48e9a58f
-ARG PLAYWRIGHT_VERSION=1.62.1
+ARG PLAYWRIGHT_VERSION=1.65.2
 ARG PLAYWRIGHT_SYSTEM_PACKAGES="\
 xvfb fonts-noto-color-emoji fonts-unifont libfontconfig1 libfreetype6 \
 xfonts-cyrillic xfonts-scalable fonts-liberation fonts-ipafont-gothic \

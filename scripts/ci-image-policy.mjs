@@ -275,7 +275,7 @@ export function validateCiImagePolicy(root) {
       dockerfile.includes(
         'apt-get install -y --no-install-recommends "${playwright_system_packages[@]}"',
       ),
-    "Dockerfile must contain the exact reviewed Playwright 1.62.1 Noble tools and Chromium packages",
+    "Dockerfile must contain the exact reviewed Playwright 1.65.2 Noble tools and Chromium packages",
   );
   check(
     dockerfile.includes("      libclang-dev \\\n") &&

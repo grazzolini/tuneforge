@@ -97,7 +97,7 @@ def test_prepare_demucs_cli_defaults_and_explicit_cache(
     monkeypatch.setattr(
         prepare_demucs_models,
         "prepare_demucs_model_repo",
-        lambda output, *, cache_dir, cache_only: calls.append((output, cache_dir, cache_only)),
+        lambda output, *, cache_dir, cache_only, source_cache: calls.append((output, cache_dir, cache_only)),
     )
     monkeypatch.delenv("TUNEFORGE_DEMUCS_CACHE_ONLY", raising=False)
     monkeypatch.delenv("TUNEFORGE_DEMUCS_PREPARE_BASE_DIR", raising=False)
@@ -119,7 +119,7 @@ def test_prepare_demucs_cli_resolves_relative_paths_from_package_base_dir(
     monkeypatch.setattr(
         prepare_demucs_models,
         "prepare_demucs_model_repo",
-        lambda output, *, cache_dir, cache_only: calls.append((output, cache_dir, cache_only)),
+        lambda output, *, cache_dir, cache_only, source_cache: calls.append((output, cache_dir, cache_only)),
     )
     base_dir = tmp_path / "invocation"
     monkeypatch.setenv("TUNEFORGE_DEMUCS_PREPARE_BASE_DIR", str(base_dir))

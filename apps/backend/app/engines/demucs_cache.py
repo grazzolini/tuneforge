@@ -8,9 +8,14 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from huggingface_hub import hf_hub_download, try_to_load_from_cache
 
-from app.utils.model_cache import ExpectedModelFile, invalid_model_files
+from app.utils.model_cache import (
+    ExpectedModelFile,
+    ModelArtifact,
+    expected_model_files,
+    install_model_files,
+    invalid_model_files,
+)
 
 DEFAULT_DEMUCS_MODEL_IDS = ("htdemucs_6s", "htdemucs_ft")
 DEMUCS_MANIFEST_VERSION = 2
@@ -126,18 +131,10 @@ def preload_demucs_hf_cache(
     models = read_demucs_hf_models(manifest_path, model_ids=model_ids)
     results: list[DemucsPreloadResult] = []
     for model in models:
-        invalid_before = _invalid_hf_cache_files(model, cache_dir)
-        if not invalid_before:
-            results.append(DemucsPreloadResult(model_id=model.id, cache_hit=True))
-            continue
-        _download_invalid_hf_files(model, invalid_before, cache_dir)
-        invalid_after = _invalid_hf_cache_files(model, cache_dir)
-        if invalid_after:
-            raise RuntimeError(
-                f"Demucs Hugging Face cache is missing or invalid after download for {model.id}: "
-                f"{format_invalid_demucs_hf_cache_files(invalid_after)}"
-            )
-        results.append(DemucsPreloadResult(model_id=model.id, cache_hit=False))
+        cache_hit = not _invalid_hf_cache_files(model, cache_dir)
+        if not cache_hit:
+            install_model_files("demucs", demucs_artifacts(model), family_root=cache_dir)
+        results.append(DemucsPreloadResult(model_id=model.id, cache_hit=cache_hit))
     return tuple(results)
 
 
@@ -154,13 +151,7 @@ def resolved_demucs_hf_cache_files(
             f"Demucs Hugging Face cache is missing or invalid for {model.id}: "
             f"{format_invalid_demucs_hf_cache_files(invalid)}"
         )
-    expected: list[ExpectedModelFile] = []
-    for file in model.files:
-        path = _cached_hf_path(model, file, cache_dir)
-        if path is None:
-            raise RuntimeError(f"Demucs Hugging Face cache resolution failed for {model.id}.")
-        expected.append(ExpectedModelFile(f"Demucs {model.id} {file.label}", path, file.size, file.sha256))
-    return tuple(expected)
+    return expected_model_files("demucs", demucs_artifacts(model), family_root=cache_dir)
 
 
 def validate_demucs_model_repo(
@@ -202,19 +193,10 @@ def load_demucs_model(
     if model_repo is not None:
         paths = validate_demucs_model_repo(model_repo, model_id, manifest_path=manifest_path)
     else:
-        invalid = _invalid_hf_cache_files(model, cache_dir)
-        if invalid:
-            _download_invalid_hf_files(model, invalid, cache_dir)
-        invalid = _invalid_hf_cache_files(model, cache_dir)
-        if invalid:
-            raise RuntimeError(
-                f"Demucs Hugging Face cache is missing or invalid for {model.id}: "
-                f"{format_invalid_demucs_hf_cache_files(invalid)}"
-            )
-        resolved_paths = tuple(_cached_hf_path(model, file, cache_dir) for file in model.files)
-        if any(path is None for path in resolved_paths):
-            raise RuntimeError(f"Demucs Hugging Face cache resolution failed for {model.id}.")
-        paths = tuple(path for path in resolved_paths if path is not None)
+        paths = tuple(
+            item.path
+            for item in install_model_files("demucs", demucs_artifacts(model), family_root=cache_dir)
+        )
 
     paths_by_name = {path.name: path for path in paths}
     bag = _read_bag_definition(paths_by_name[model.yaml_file], model)
@@ -237,7 +219,7 @@ def _parse_manifest_model(raw_model: Mapping[str, Any]) -> DemucsHfModel:
     repo_id = _required_string(raw_model, "repo_id")
     revision = _required_string(raw_model, "revision")
     yaml_file = _safe_file_name(_required_string(raw_model, "yaml_file"), model_id)
-    if repo_id.count("/") != 1 or any(part in {"", ".", ".."} for part in repo_id.split("/")):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*", repo_id):
         raise RuntimeError(f"Demucs model manifest has invalid repo_id for {model_id}.")
     if not _REVISION_RE.fullmatch(revision):
         raise RuntimeError(f"Demucs model manifest has invalid revision for {model_id}.")
@@ -288,57 +270,22 @@ def _invalid_hf_cache_files(
     model: DemucsHfModel,
     cache_dir: Path | None,
 ) -> tuple[InvalidDemucsHfCacheFile, ...]:
-    invalid: list[InvalidDemucsHfCacheFile] = []
-    for file in model.files:
-        path = _cached_hf_path(model, file, cache_dir)
-        if path is None:
-            invalid.append(InvalidDemucsHfCacheFile(model.id, file.file_name, "missing", None))
-            continue
-        failures = invalid_model_files(
-            (ExpectedModelFile(f"Demucs {model.id} {file.label}", path, file.size, file.sha256),)
+    return tuple(
+        InvalidDemucsHfCacheFile(
+            model.id, failure.path.name, failure.reason, failure.path
         )
-        if failures:
-            invalid.append(InvalidDemucsHfCacheFile(model.id, file.file_name, failures[0].reason, path))
-    return tuple(invalid)
+        for failure in invalid_model_files(
+            expected_model_files("demucs", demucs_artifacts(model), family_root=cache_dir)
+        )
+    )
 
 
-def _cached_hf_path(model: DemucsHfModel, file: DemucsHfFile, cache_dir: Path | None) -> Path | None:
-    try:
-        if cache_dir is None:
-            resolved = try_to_load_from_cache(model.repo_id, file.file_name, revision=model.revision)
-        else:
-            resolved = try_to_load_from_cache(
-                model.repo_id,
-                file.file_name,
-                revision=model.revision,
-                cache_dir=cache_dir,
-            )
-    except OSError:
-        return None
-    return Path(resolved) if isinstance(resolved, str) else None
-
-
-def _download_invalid_hf_files(
-    model: DemucsHfModel,
-    invalid_files: Sequence[InvalidDemucsHfCacheFile],
-    cache_dir: Path | None,
-) -> None:
-    for invalid in invalid_files:
-        if cache_dir is None:
-            hf_hub_download(
-                model.repo_id,
-                invalid.file_name,
-                revision=model.revision,
-                force_download=invalid.reason != "missing",
-            )
-        else:
-            hf_hub_download(
-                model.repo_id,
-                invalid.file_name,
-                revision=model.revision,
-                cache_dir=cache_dir,
-                force_download=invalid.reason != "missing",
-            )
+def demucs_artifacts(model: DemucsHfModel) -> tuple[ModelArtifact, ...]:
+    source = f"https://huggingface.co/{model.repo_id}/resolve/{model.revision}"
+    return tuple(
+        ModelArtifact(file.file_name, file.size, file.sha256, f"{source}/{file.file_name}")
+        for file in model.files
+    )
 
 
 def _read_bag_definition(yaml_path: Path, model: DemucsHfModel) -> Mapping[str, Any]:

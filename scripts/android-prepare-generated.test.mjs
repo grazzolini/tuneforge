@@ -8,6 +8,8 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { deflateSync, inflateSync } from "node:zlib";
 import { resolveJava } from "./package-android.mjs";
+import { catalogAsset, MODEL_CATALOG } from "./model-bundle-metadata.mjs";
+import { androidWhisperDescriptor, whisperAndroidAsset } from "./prepare-android-model-assets.mjs";
 
 const sourceScript = new URL("./android-prepare-generated.sh", import.meta.url);
 const beatRunnerSource = new URL(
@@ -455,6 +457,10 @@ import java.io.FileNotFoundException;
 import java.io.InputStream;
 public class AssetManager {
   public InputStream open(String path) throws FileNotFoundException {
+    if (path.equals("models/whisper.properties")) {
+      String descriptor = ${JSON.stringify(androidWhisperDescriptor())};
+      return new java.io.ByteArrayInputStream(descriptor.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
     throw new FileNotFoundException(path);
   }
 }
@@ -507,11 +513,12 @@ public final class WhisperModelInstallerHarness {
 
   public static void main(String[] args) throws Exception {
     File files = new File(args[0]);
-    File family = new File(new File(files, "models"), "whisper");
+    if (!"download-required".equals(WhisperModelInstaller.status(new TestContext(files)))) throw new AssertionError("descriptor missing");
+    File family = new File(files, "cache/models/v1/whisper");
     File staging = new File(family,
-        ".98aa99a0a9db05ae2342309f5096248665f7cba3.test.staging");
+        ".${whisperAndroidAsset.sha256}.test.staging");
     if (!staging.mkdirs()) throw new AssertionError("staging creation failed");
-    File temporary = new File(staging, "ggml-large-v3-turbo.bin");
+    File temporary = new File(staging, "${whisperAndroidAsset.fileName}");
 
     Field stateLockField = WhisperModelInstaller.class.getDeclaredField("INSTALL_STATE_LOCK");
     stateLockField.setAccessible(true);
@@ -740,15 +747,30 @@ test("Whisper installs an absent model and repairs a missing or corrupt installe
   const android = path.join(root, "android/content"); fs.mkdirSync(path.join(android, "res"), { recursive: true }); fs.mkdirSync(packageRoot, { recursive: true });
   const fixture = "synthetic-model";
 
-  let installer = fs.readFileSync(whisperModelInstallerSource, "utf8");
-  installer = installer.replace('1624555275L, "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69"',
-    fixture.length + 'L, "' + createHash("sha256").update(fixture).digest("hex") + '"');
-  assert.notEqual(installer, fs.readFileSync(whisperModelInstallerSource, "utf8"));
-  fs.writeFileSync(path.join(packageRoot, "WhisperModelInstaller.java"), installer);
+  fs.copyFileSync(whisperModelInstallerSource, path.join(packageRoot, "WhisperModelInstaller.java"));
   fs.copyFileSync(modelAssetSource, path.join(packageRoot, "ModelAssetDescriptor.java"));
   fs.copyFileSync(inferenceLockSource, path.join(packageRoot, "InferenceLock.java"));
   fs.writeFileSync(path.join(android, "Context.java"), `package android.content; public abstract class Context { public abstract java.io.File getFilesDir(); public abstract android.content.res.AssetManager getAssets(); }`);
-  fs.writeFileSync(path.join(android, "res/AssetManager.java"), `package android.content.res; public class AssetManager { public static boolean corrupt; public java.io.InputStream open(String path) { return new java.io.ByteArrayInputStream((corrupt ? "invalid-fixture" : "synthetic-model").getBytes(java.nio.charset.StandardCharsets.UTF_8)); } }`);
+  const sha256 = createHash("sha256").update(fixture).digest("hex");
+  const upstreamAsset = catalogAsset({ ...MODEL_CATALOG.android.whisper, mirror_revision: null });
+  const pinned = androidWhisperDescriptor({ ...whisperAndroidAsset, size: fixture.length, sha256 });
+  const upstream = androidWhisperDescriptor({ ...upstreamAsset, size: fixture.length, sha256 });
+  const invalid = ["whisper-priority", "whisper-additional", "whisper/archive"].map(
+    (folder) => pinned.replace("/whisper/", `/${folder}/`),
+  );
+  fs.writeFileSync(path.join(android, "res/AssetManager.java"), `
+package android.content.res;
+public class AssetManager {
+  public static boolean corrupt;
+  public static String descriptor;
+  public java.io.InputStream open(String path) throws java.io.FileNotFoundException {
+    if (path.equals("models/whisper.properties") && descriptor == null) throw new java.io.FileNotFoundException(path);
+    String value = path.equals("models/whisper.properties") ? descriptor
+        : (corrupt ? "invalid-fixture" : "synthetic-model");
+    return new java.io.ByteArrayInputStream(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+  }
+}
+`);
   const harness = path.join(packageRoot, "FreshWhisperHarness.java");
   fs.writeFileSync(harness, `
 package com.tuneforge.desktop;
@@ -760,6 +782,15 @@ public final class FreshWhisperHarness {
       public File getFilesDir() { return new File(args[0]); }
       public android.content.res.AssetManager getAssets() { return new android.content.res.AssetManager(); }
     };
+    for (int index = 1; index < args.length - 1; index++) {
+      android.content.res.AssetManager.descriptor = args[index].isEmpty() ? null : args[index];
+      if (!"unavailable".equals(WhisperModelInstaller.status(context))
+          || !WhisperModelInstaller.prepare(context, "invalid-descriptor").isEmpty()
+          || !"WHISPER_MODEL_SOURCE_INVALID".equals(WhisperModelInstaller.takeError("invalid-descriptor"))) {
+        throw new AssertionError("invalid descriptor admitted: " + args[index]);
+      }
+    }
+    android.content.res.AssetManager.descriptor = args[args.length - 1];
     String first = WhisperModelInstaller.prepare(context, "fresh");
     if (first.isEmpty()) throw new AssertionError("fresh install failed: " + WhisperModelInstaller.takeError("fresh"));
     Path model = Path.of(first);
@@ -777,7 +808,12 @@ public final class FreshWhisperHarness {
 `);
   const { home } = resolveJava(); const classes = path.join(root, "classes");
   execFileSync(path.join(home, "bin/javac"), ["-d", classes, path.join(android, "Context.java"), path.join(android, "res/AssetManager.java"), path.join(packageRoot, "WhisperModelInstaller.java"), path.join(packageRoot, "ModelAssetDescriptor.java"), path.join(packageRoot, "InferenceLock.java"), harness]);
-  execFileSync(path.join(home, "bin/java"), ["-cp", classes, "com.tuneforge.desktop.FreshWhisperHarness", path.join(root, "files")]);
+  for (const [index, descriptor] of [pinned, upstream].entries()) {
+    execFileSync(path.join(home, "bin/java"), [
+      "-cp", classes, "com.tuneforge.desktop.FreshWhisperHarness",
+      path.join(root, `files-${index}`), "", ...invalid, descriptor,
+    ]);
+  }
 });
 
 test("processing service guards the foreground overload and Android API type boundaries", () => {

@@ -101,13 +101,13 @@ def _section_ensemble(models: list[Any]) -> Any:
     return SectionEnsemble().eval()
 
 
-def _load_model(staging_dir: Path | None = None) -> Any:
+def _load_model() -> Any:
     import torch
     from allin1_infer.models.allinone import AllInOne
     from omegaconf import OmegaConf
 
     models = []
-    preload_section_weights(staging_dir=staging_dir)
+    preload_section_weights()
     for expected in section_weight_files():
         checkpoint = torch.load(BytesIO(verified_section_weight_bytes(expected)), weights_only=True, map_location="cpu")
         if not isinstance(checkpoint, dict) or set(checkpoint) != {"state_dict", "config"}:
@@ -143,7 +143,6 @@ def infer_sections_in_process(
     *,
     cues: dict[str, Any],
     frames: int | None = None,
-    staging_dir: Path | None = None,
     device: str | None = None,
     on_runtime_event: Callable[[JobRuntimeEvent], None] | None = None,
     on_execution_device: Callable[[str | None], None] | None = None,
@@ -184,7 +183,7 @@ def infer_sections_in_process(
     with torch.inference_mode():
         if on_runtime_event:
             on_runtime_event(JobRuntimeEvent(stage="loading_model", stage_label="Loading section model.", progress=20))
-        model = _load_model(staging_dir)
+        model = _load_model()
         if on_execution_device:
             on_execution_device(selected_device)
         model = model.to(device=selected_device, dtype=torch.float32)
@@ -260,8 +259,6 @@ def detect_sections(
     requested_device = device or get_settings().section_device
     if requested_device not in {"auto", "cpu", "mps", "cuda"}:
         raise AppError("SECTION_DEVICE_INVALID", _WORKER_ERRORS["SECTION_DEVICE_INVALID"])
-    cache_root = section_weight_files()[0].path.parent
-    cache_root.mkdir(parents=True, exist_ok=True)
     matplotlib_cache = get_settings().cache_root / "matplotlib"
     matplotlib_cache.mkdir(parents=True, exist_ok=True)
     worker_env = {**os.environ, "MPLCONFIGDIR": str(matplotlib_cache), "PYTORCH_ENABLE_MPS_FALLBACK": "0"}
@@ -269,16 +266,13 @@ def detect_sections(
         if should_cancel and should_cancel():
             raise JobCancelledError()
         retry_device = None
-        with (
-            tempfile.TemporaryDirectory(prefix=".section-worker-", dir=cache_root) as staging,
-            tempfile.TemporaryDirectory(prefix="tuneforge-sections-") as temporary,
-        ):
+        with tempfile.TemporaryDirectory(prefix="tuneforge-sections-") as temporary:
             directory = Path(temporary)
             (directory / "inputs.json").write_text(
                 json.dumps({"stems": stems, "frames": frames, "cues": _fusion_cues(cues), "device": requested_device})
             )
             process = subprocess.Popen(
-                [sys.executable, "-m", "app.engines.section_detection", str(directory), staging],
+                [sys.executable, "-m", "app.engines.section_detection", str(directory)],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 text=True,
@@ -344,7 +338,7 @@ def detect_sections(
     raise AssertionError("Section inference attempts exhausted.")
 
 
-def _run_worker(root: Path, staging_dir: Path) -> None:
+def _run_worker(root: Path) -> None:
     def execution_device(device: str | None) -> None:
         temporary = root / "execution.pending"
         temporary.write_text(json.dumps({"device": device}))
@@ -358,7 +352,7 @@ def _run_worker(root: Path, staging_dir: Path) -> None:
     try:
         payload = json.loads((root / "inputs.json").read_text())
         prediction = infer_sections_in_process(
-            payload["stems"], cues=payload["cues"], frames=payload["frames"], staging_dir=staging_dir,
+            payload["stems"], cues=payload["cues"], frames=payload["frames"],
             device=payload["device"], on_runtime_event=report, on_execution_device=execution_device,
         )
         (root / "result.json").write_text(json.dumps(prediction, allow_nan=False))
@@ -371,4 +365,4 @@ def _run_worker(root: Path, staging_dir: Path) -> None:
 
 
 if __name__ == "__main__":
-    _run_worker(Path(sys.argv[1]), Path(sys.argv[2]))
+    _run_worker(Path(sys.argv[1]))

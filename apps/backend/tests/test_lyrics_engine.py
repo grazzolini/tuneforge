@@ -281,6 +281,11 @@ def test_transcribe_project_lyrics_retry_progress_advances_persisted_job(
         def update(self, n: int = 1) -> None:
             self.n += n
 
+    monkeypatch.setattr(
+        "app.engines.lyrics._load_verified_whisper",
+        lambda runtime, name, device, cache: runtime.load_model(name, device=device, download_root=str(cache)),
+    )
+
     class FakeWhisper:
         def __init__(self) -> None:
             self.tqdm = SimpleNamespace(tqdm=FakeProgressBar)
@@ -380,7 +385,12 @@ def test_observe_whisper_tqdm_progress_maps_updates_to_runtime_events(monkeypatc
     assert {event["runtime_device"] for event in events} == {"cpu"}
 
 
-def test_transcribe_with_device_omits_language_for_auto_detect():
+def test_transcribe_with_device_omits_language_for_auto_detect(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(
+        "app.engines.lyrics._load_verified_whisper",
+        lambda runtime, name, device, cache: runtime.load_model(name, device=device, download_root=str(cache)),
+    )
+
     class FakeWhisper:
         def __init__(self) -> None:
             self.transcribe_kwargs: dict[str, object] | None = None
@@ -412,8 +422,15 @@ def test_transcribe_with_device_omits_language_for_auto_detect():
     assert result.language_override is None
 
 
-def test_transcribe_with_device_first_use_loads_whisper_with_download_root(tmp_path: Path):
+def test_transcribe_with_device_first_use_loads_whisper_with_download_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     calls: list[tuple[str, str, str]] = []
+
+    monkeypatch.setattr(
+        "app.engines.lyrics._load_verified_whisper",
+        lambda runtime, name, device, cache: runtime.load_model(name, device=device, download_root=str(cache)),
+    )
 
     class FakeWhisper:
         def load_model(self, model_name: str, *, device: str, download_root: str) -> str:
@@ -440,7 +457,12 @@ def test_transcribe_with_device_first_use_loads_whisper_with_download_root(tmp_p
     assert result.segments[0]["text"] == "hello"
 
 
-def test_transcribe_with_device_passes_language_override_and_falls_back_to_it():
+def test_transcribe_with_device_passes_language_override_and_falls_back_to_it(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(
+        "app.engines.lyrics._load_verified_whisper",
+        lambda runtime, name, device, cache: runtime.load_model(name, device=device, download_root=str(cache)),
+    )
+
     class FakeWhisper:
         def __init__(self) -> None:
             self.transcribe_kwargs: dict[str, object] | None = None

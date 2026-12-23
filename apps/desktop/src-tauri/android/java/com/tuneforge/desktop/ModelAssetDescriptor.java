@@ -7,9 +7,13 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.IntConsumer;
 
@@ -63,7 +67,26 @@ final class ModelAssetDescriptor {
         this.sha256 = sha256;
     }
     File cachedFile(File filesDir) {
-        return new File(filesDir, "models/" + family + "/" + revision + "/" + fileName);
+        return cachedFile(filesDir, sha256);
+    }
+
+    File cachedFile(File filesDir, String artifactId) {
+        return new File(filesDir, "cache/models/v1/" + family + "/" + artifactId + "/" + fileName);
+    }
+
+    static String groupIdentity(ModelAssetDescriptor... assets) {
+        if (assets.length == 1) return assets[0].sha256;
+        Arrays.sort(assets, Comparator.comparing(asset -> asset.fileName));
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            for (ModelAssetDescriptor asset : assets) {
+                String line = asset.fileName + "\t" + asset.size + "\t" + asset.sha256 + "\n";
+                digest.update(line.getBytes(StandardCharsets.UTF_8));
+            }
+            return hex(digest.digest());
+        } catch (java.security.NoSuchAlgorithmException error) {
+            throw new IllegalStateException("SHA-256 unavailable", error);
+        }
     }
 
     boolean verifiedFile(File file) throws Exception {
@@ -105,15 +128,20 @@ final class ModelAssetDescriptor {
         Files.deleteIfExists(temporary.toPath());
         if (parent.getUsableSpace() < size) throw new IllegalStateException(prefix + "_MODEL_STORAGE_INSUFFICIENT");
         try {
-            if (!copyBundle(bundle, temporary, check, prefix, progress)) {
-                download(temporary, check, prefix, progress);
-            }
+            stage(bundle, temporary, check, prefix, progress);
             check.run();
             Files.move(temporary.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE,
                 StandardCopyOption.REPLACE_EXISTING);
             return destination;
         } finally {
             Files.deleteIfExists(temporary.toPath());
+        }
+    }
+
+    void stage(OpenAsset bundle, File temporary, Runnable check, String prefix,
+               IntConsumer progress) throws Exception {
+        if (!copyBundle(bundle, temporary, check, prefix, progress)) {
+            download(temporary, check, prefix, progress);
         }
     }
 
@@ -133,15 +161,26 @@ final class ModelAssetDescriptor {
     }
 
     private void download(File temporary, Runnable check, String prefix, IntConsumer progress) throws Exception {
-        check.run();
-        HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
+        long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(30);
+        Runnable checkDeadline = () -> {
+            check.run();
+            if (System.nanoTime() >= deadline) {
+                throw new IllegalStateException(prefix + "_MODEL_NETWORK_TIMEOUT");
+            }
+        };
+        checkDeadline.run();
+        URL source = new URL(url);
+        if (!"https".equals(source.getProtocol())) {
+            throw new IllegalStateException(prefix + "_MODEL_SOURCE_INVALID");
+        }
+        HttpURLConnection connection = (HttpURLConnection) source.openConnection();
         connection.setConnectTimeout(30000);
         connection.setReadTimeout(60000);
         connection.setRequestProperty("User-Agent", "TuneForge/1");
         connection.setInstanceFollowRedirects(true);
         try {
             int response = connection.getResponseCode();
-            check.run();
+            checkDeadline.run();
             if (response < 200 || response >= 300) {
                 throw new IllegalStateException(prefix + "_MODEL_DOWNLOAD_HTTP_" + response);
             }
@@ -150,7 +189,7 @@ final class ModelAssetDescriptor {
                 throw new IllegalStateException(prefix + "_MODEL_SIZE_INVALID");
             }
             try (InputStream input = connection.getInputStream()) {
-                copyVerified(input, temporary, check, prefix, progress);
+                copyVerified(input, temporary, checkDeadline, prefix, progress);
             }
         } finally {
             connection.disconnect();

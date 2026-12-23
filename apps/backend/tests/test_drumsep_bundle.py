@@ -23,8 +23,8 @@ def _descriptor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, 
         "rights_record": "https://example.org/rights",
     }))
     monkeypatch.setattr(drum_substem_model, "_manifest_path", lambda: descriptor)
-    monkeypatch.setattr(bundle_cli, "_prepare_demucs_entries", lambda _output: [])
-    monkeypatch.setattr(bundle_cli, "_prepare_whisper_entries", lambda _output, _models: [])
+    monkeypatch.setattr(bundle_cli, "_prepare_demucs_entries", lambda _output, _source: [])
+    monkeypatch.setattr(bundle_cli, "_prepare_whisper_entries", lambda _output, _models, _source: [])
     return descriptor, payload
 
 
@@ -42,8 +42,8 @@ def test_model_bundle_without_drumsep_descriptor_stays_compatible(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(drum_substem_model, "_manifest_path", lambda: tmp_path / "missing.json")
-    monkeypatch.setattr(bundle_cli, "_prepare_demucs_entries", lambda _output: [])
-    monkeypatch.setattr(bundle_cli, "_prepare_whisper_entries", lambda _output, _models: [])
+    monkeypatch.setattr(bundle_cli, "_prepare_demucs_entries", lambda _output, _source: [])
+    monkeypatch.setattr(bundle_cli, "_prepare_whisper_entries", lambda _output, _models, _source: [])
     bundle = tmp_path / "bundle"
     bundle_cli.prepare_model_bundle(output_dir=bundle, lyrics_models=[])
     assert "drumsep_checkpoint" not in json.loads((bundle / "manifest.json").read_text())
@@ -68,7 +68,7 @@ def test_model_bundle_includes_verified_drumsep_and_reuses_it_offline(
     assert model_bundle.demucs_model_bundle_repo(bundle) == bundle / "demucs"
     monkeypatch.setattr(drum_substem_model, "configured_stem_model_repo", lambda: bundle / "demucs")
     monkeypatch.setattr(
-        drum_substem_model, "hf_hub_download", lambda *_args, **_kwargs: pytest.fail("network used")
+        drum_substem_model, "install_model_files", lambda *_args, **_kwargs: pytest.fail("network used")
     )
     resolved, path = drum_substem_model.resolve_drumsep_checkpoint(allow_download=False)
     assert resolved == checkpoint and path == bundle / relative
@@ -116,3 +116,46 @@ def test_model_bundle_rejects_unlisted_or_null_drumsep_entry_and_invalid_descrip
     descriptor.write_text(descriptor.read_text().replace("https://example.org/rights", ""))
     with pytest.raises(RuntimeError, match="provenance or rights"):
         bundle_cli.prepare_model_bundle(output_dir=tmp_path / "invalid", lyrics_models=[])
+
+
+@pytest.mark.parametrize("source_kind", ["test-cache", "explicit-repository", "explicit-bundle"])
+def test_bundle_uses_exact_optional_drumsep_source_offline(tmp_path, monkeypatch, source_kind):
+    from app.utils import model_cache
+
+    _, payload = _descriptor(tmp_path, monkeypatch)
+    checkpoint = drum_substem_model.read_drumsep_checkpoint()
+    assert checkpoint is not None
+    asset = drum_substem_model.drumsep_artifact(checkpoint)
+    source = tmp_path / "read-only-source"
+    if source_kind == "test-cache":
+        selected = model_cache.expected_model_files("drumsep", (asset,), family_root=source / "drumsep")[0].path
+        options = {"source_cache": source}
+    elif source_kind == "explicit-repository":
+        selected = source / "drumsep" / checkpoint.revision / asset.name
+        options = {
+            "source_model_repo": source,
+            "source_model_bundle": tmp_path / "invalid-bundle-ignored",
+        }
+    else:
+        relative = Path("demucs") / "drumsep" / checkpoint.revision / asset.name
+        selected = source / relative
+        source.mkdir()
+        (source / "manifest.json").write_text(json.dumps({
+            "version": 2, "torch_checkpoints": [], "demucs_hf_models": [],
+            "whisper_models": [], "crema_onnx_files": [],
+            "drumsep_checkpoint": {
+                "id": "drumsep", "class": "demucs.hdemucs.HDemucs",
+                "repo_id": checkpoint.repo_id, "revision": checkpoint.revision,
+                "file_name": asset.name, "size_bytes": asset.size, "sha256": asset.sha256,
+                "license": checkpoint.license, "rights_record": checkpoint.rights_record,
+                "relative_path": relative.as_posix(),
+            },
+        }))
+        options = {"source_model_bundle": source}
+    selected.parent.mkdir(parents=True)
+    selected.write_bytes(payload.read_bytes())
+    monkeypatch.setattr(model_cache, "_download_model", lambda *_args, **_kwargs: pytest.fail("used network"))
+    bundle = tmp_path / "bundle"
+    bundle_cli.prepare_model_bundle(output_dir=bundle, lyrics_models=[], **options)
+    entry = json.loads((bundle / "manifest.json").read_text())["drumsep_checkpoint"]
+    assert (bundle / entry["relative_path"]).read_bytes() == selected.read_bytes() == payload.read_bytes()

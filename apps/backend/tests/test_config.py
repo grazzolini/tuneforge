@@ -109,14 +109,13 @@ def test_storage_defaults_use_shared_definition(
     assert _default_data_root() == (tmp_path / "explicit").resolve()
 
 
-def test_model_defaults_use_shared_definition(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    from app import storage_profile
-    from app.utils.model_cache import torch_checkpoint_dir, whisper_cache_dir
+def test_model_defaults_use_active_data_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from app.utils.model_cache import model_cache_root
 
-    monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    monkeypatch.setitem(storage_profile._PROFILE, "modelCache", ".renamed-cache")
-    assert whisper_cache_dir({"unrelated": "value"}) == tmp_path / ".renamed-cache/whisper"
-    assert torch_checkpoint_dir({"unrelated": "value"}) == tmp_path / ".renamed-cache/torch/hub/checkpoints"
+    monkeypatch.setenv("TUNEFORGE_DATA_DIR", str(tmp_path / "selected-profile"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "old-cache"))
+    assert model_cache_root() == tmp_path / "selected-profile/cache/models/v1"
+    assert get_settings().lyrics_cache_dir == model_cache_root() / "whisper"
 
 
 @pytest.mark.parametrize("device", ["auto", "cpu", "mps", "cuda"])

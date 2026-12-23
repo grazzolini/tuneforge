@@ -1,3 +1,4 @@
+import os from "node:os";
 import {
   cpSync,
   existsSync,
@@ -6,6 +7,7 @@ import {
   readlinkSync,
   realpathSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   rmSync,
   writeFileSync,
@@ -13,6 +15,9 @@ import {
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveDevProfile } from "./dev.mjs";
+import { expandStoragePath } from "./storage-profile.mjs";
+import { CREMA_ONNX_FILE_SPECS, CREMA_ONNX_REVISION } from "./model-bundle-metadata.mjs";
 import { resolveBuildInfo, writeResolvedBuildInfoFile } from "./build-info.mjs";
 import { validateOwnedFfmpeg } from "./validate-packaged-ffmpeg.mjs";
 import {
@@ -44,11 +49,7 @@ const stagedLvChordiaRoot = path.join(stagedPythonRoot, "share", "lv-chordia", "
 const sourceLvChordiaRoot = path.join(backendRoot, ".venv", "share", "lv-chordia", "cache_data");
 const cremaLicensePath = path.join(workspaceRoot, "LICENSES", "crema-0.2.0-BSD-2-Clause.txt");
 const sectionLicenseNames = ["all-in-one-Transformers-Apache-2.0.txt", "antlr4-BSD-3-Clause.txt"];
-const CREMA_ONNX_ARTIFACT_NAMES = new Set([
-  "crema-0.2.0-opset18.onnx",
-  "crema-0.2.0-runtime-state.json",
-]);
-const CREMA_ONNX_REVISION = "895b249c4ccabaedc0770b12935c2b7b2f60e145";
+const CREMA_ONNX_ARTIFACT_NAMES = new Set(CREMA_ONNX_FILE_SPECS.map((spec) => spec.fileName));
 export const CREMA_ONNX_BUNDLE_RELATIVE_PATHS = Array.from(CREMA_ONNX_ARTIFACT_NAMES, (name) =>
   path.join("models", "bundle", "crema", "0.2.0", CREMA_ONNX_REVISION, name),
 ).sort();
@@ -251,45 +252,29 @@ function prepareModelBundle(options) {
   }
   const pythonPath = path.join(backendRoot, ".venv", "bin", "python");
   requirePath(pythonPath, "Backend virtualenv Python");
-  if (!options.modelBundle) {
-    run(
-      pythonPath,
-      [
-        "-c",
-        [
-          "import json, shutil, sys",
-          "from pathlib import Path",
-          "from app.engines.crema_onnx import MODEL_REVISION, ensure_crema_onnx_files, expected_model_files",
-          "from app.utils.model_cache import ExpectedModelFile, invalid_model_files",
-          "output = Path(sys.argv[1])",
-          "shutil.rmtree(output, ignore_errors=True)",
-          "ensure_crema_onnx_files()",
-          "entries = []",
-          "for source in expected_model_files():",
-          "    relative = Path('crema') / '0.2.0' / MODEL_REVISION / source.path.name",
-          "    destination = output / relative",
-          "    destination.parent.mkdir(parents=True, exist_ok=True)",
-          "    shutil.copy2(source.path, destination)",
-          "    copied = ExpectedModelFile(source.label, destination, source.size, source.sha256)",
-          "    assert not invalid_model_files((copied,)), destination",
-          "    entries.append({'label': source.label, 'file_name': source.path.name, 'relative_path': relative.as_posix(), 'size': source.size, 'sha256': source.sha256})",
-          "manifest = {'version': 2, 'torch_checkpoints': [], 'demucs_hf_models': [], 'whisper_models': [], 'crema_onnx_files': entries}",
-          "(output / 'manifest.json').write_text(json.dumps(manifest, indent=2), encoding='utf-8')",
-        ].join("\n"),
-        stagedModelBundleRoot,
-      ],
-      { cwd: backendRoot },
-    );
-    return;
+  const dataRoot = mkdtempSync(path.join(os.tmpdir(), "tuneforge-model-package-"));
+  const env = { ...process.env, TUNEFORGE_DATA_DIR: dataRoot };
+  try {
+    delete env.TUNEFORGE_DEMUCS_MODEL_REPO;
+    delete env.TUNEFORGE_MODEL_BUNDLE_DIR;
+    const args = ["-m", "app.cli.prepare_model_bundle", "--output", stagedModelBundleRoot];
+    // Reuse verified Test bytes when present. Write only to the disposable packaging root.
+    const sourceProfile = resolveDevProfile([], { env: process.env });
+    args.push("--source-cache", path.join(sourceProfile.dataRoot, "cache", "models", "v1"));
+    if (!options.modelBundle) args.push("--crema-only");
+    else {
+      if (process.env.TUNEFORGE_DEMUCS_MODEL_REPO) {
+        args.push("--source-model-repo", expandStoragePath(process.env.TUNEFORGE_DEMUCS_MODEL_REPO));
+      } else if (process.env.TUNEFORGE_MODEL_BUNDLE_DIR) {
+        args.push("--source-model-bundle", expandStoragePath(process.env.TUNEFORGE_MODEL_BUNDLE_DIR));
+      }
+      if (options.beatThis) args.push("--include-beat-this");
+      if (options.crema === "onnx") args.push("--include-crema-onnx");
+    }
+    run(pythonPath, args, { cwd: backendRoot, env });
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
   }
-  const args = ["-m", "app.cli.prepare_model_bundle", "--output", stagedModelBundleRoot];
-  if (options.beatThis) {
-    args.push("--include-beat-this");
-  }
-  if (options.crema === "onnx") {
-    args.push("--include-crema-onnx");
-  }
-  run(pythonPath, args, { cwd: backendRoot });
 }
 
 function verifyBundledDependencyAssets(options) {

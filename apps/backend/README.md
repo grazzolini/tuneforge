@@ -139,7 +139,8 @@ uv sync --python 3.14 --all-groups --extra advanced-beats
 uv run --python 3.14 python -m app.cli.prewarm_models --skip-demucs --skip-whisper --include-beat-this
 ```
 
-The preload is stored at `$TORCH_HOME/hub/checkpoints/beat_this-small0.ckpt` when `TORCH_HOME` is set, `$XDG_CACHE_HOME/torch/hub/checkpoints/beat_this-small0.ckpt` when `XDG_CACHE_HOME` is set, or `~/.cache/torch/hub/checkpoints/beat_this-small0.ckpt` by default. When that file already matches the expected size and SHA-256, setup only verifies it and skips beat-this import/download.
+The preload uses `<active data root>/cache/models/v1/beat-this/<checkpoint SHA-256>/`.
+If the file already matches the pinned size and hash, setup skips the download.
 
 ### Named section candidates
 
@@ -189,11 +190,9 @@ uv run --python 3.14 python -m app.cli.prewarm_models --skip-demucs --skip-whisp
 ```
 
 The files are verified against their immutable author revision, byte sizes, and SHA-256 hashes.
-They live below `tuneforge-all-in-one/379e5fd010b3fdd0ee8381ff8cbcfa51d70b5c19/` within
-`$TORCH_HOME/hub/checkpoints`, `$XDG_CACHE_HOME/torch/hub/checkpoints`, or the default model cache.
-First use downloads missing assets; subsequent use is local. Setup prepares the cache selected by
-its environment. A Test app with separate `TORCH_HOME`/`XDG_CACHE_HOME` needs its own prewarm under
-that same identity. This cache is not added to `--model-bundle`.
+The ensemble lives at `<active data root>/cache/models/v1/all-in-one/<artifact ID>/`.
+Setup prepares the Test copy. Download and verify the complete set before first use, then
+reuse it offline. The section ensemble is excluded from `--model-bundle`.
 
 The source, author MIT model-card declaration, downstream license discrepancy, and dependency
 notices are recorded in [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md). These candidates
@@ -269,7 +268,7 @@ The API is served at `http://127.0.0.1:8765/api/v1`. OpenAPI documentation is at
 `Refine Vocals` uses the pinned Mega53 lead/backing heads with the associated source mix and its
 existing six-stem Vocals track. The isolated worker uses the existing stem device setting and retries
 an accelerator execution failure once on CPU. Verified model files live under the active data
-root's `cache/models/mega53/v1.0.21`. Setup prewarms them unless `--skip-model-prewarm` is set.
+root's `cache/models/v1/mega53/<artifact ID>/`. Setup prewarms them unless `--skip-model-prewarm` is set.
 See [Stem separation](../../docs/STEM_SEPARATION.md#optional-vocal-refinement).
 
 ## Configuration
@@ -293,11 +292,10 @@ their own root and ignore inherited production data/cache/sync overrides.
 | `TUNEFORGE_STEM_MODEL` | `htdemucs_6s` | Default Demucs model used for stem separation. |
 | `TUNEFORGE_SECTION_DEVICE` | `auto` | `auto`, `cpu`, `mps`, or `cuda`. Shared auto selection prefers compatible CUDA, then MPS, then CPU; explicit unavailable accelerators fail. |
 | `TUNEFORGE_STEM_DEVICE` | `auto` | One of `auto`, `cpu`, `mps`, `cuda`. `auto` prefers compatible CUDA, then MPS, then CPU. |
-| `TUNEFORGE_DEMUCS_MODEL_REPO` | unset | Optional pinned Demucs repo using `<model-id>/<revision>/<yaml-and-safetensors>`. It takes precedence over a package bundle and the normal Hugging Face cache. Legacy `.th` repos are rejected. |
+| `TUNEFORGE_DEMUCS_MODEL_REPO` | unset | Optional pinned Demucs repo using `<model-id>/<revision>/<yaml-and-safetensors>`. It takes precedence over a package bundle and the active profile's verified Demucs cache. Legacy `.th` repos are rejected. |
 | `TUNEFORGE_MODEL_BUNDLE_DIR` | unset | Optional packaged model bundle directory. Demucs assets are validated at startup and loaded directly; other model entries seed normal caches. |
 | `TUNEFORGE_LYRICS_MODEL` | `turbo` | Whisper model used for lyrics generation. |
 | `TUNEFORGE_LYRICS_DEVICE` | `auto` | One of `auto`, `cpu`, `mps`, `cuda`. `auto` prefers compatible CUDA, then MPS, then CPU. |
-| `TUNEFORGE_LYRICS_CACHE_DIR` | upstream Whisper cache | Override where Whisper model weights are cached. By default this is `$XDG_CACHE_HOME/whisper` or `~/.cache/whisper`. |
 | `TUNEFORGE_DEFAULT_CHORD_BACKEND` | `crema-advanced` | Default chord backend for `backend: "default"` on desktop. Built-in fallback remains available when crema is unavailable, unsupported, or explicitly excluded. |
 | `TUNEFORGE_RUNTIME_PLATFORM` | `desktop` | Runtime platform marker. `android`, `ios`, or `mobile` disables desktop chord backends. |
 
@@ -306,7 +304,24 @@ Default data directory:
 - macOS: `~/Library/Application Support/Tuneforge`
 - Linux: `~/.local/share/tuneforge`
 
-Lyrics models are downloaded on demand into the lyrics cache directory, then reused offline on later runs. In development, `pnpm setup:dev` verifies Demucs, Whisper, Advanced Chords ONNX, and beat-this `small0` caches/assets, then downloads only missing, corrupt, or partial assets. Demucs uses the standard Hugging Face Hub cache: `$HF_HUB_CACHE`, legacy `$HUGGINGFACE_HUB_CACHE`, `$HF_HOME/hub`, `$XDG_CACHE_HOME/huggingface/hub`, then `~/.cache/huggingface/hub`. `TUNEFORGE_DATA_DIR` does not control the upstream Demucs, Whisper, or beat-this caches. Beat This retains the Torch cache: `$TORCH_HOME/hub/checkpoints` when `TORCH_HOME` is set, `$XDG_CACHE_HOME/torch/hub/checkpoints` when `XDG_CACHE_HOME` is set, or `~/.cache/torch/hub/checkpoints` by default. Advanced Chords packages always seed the exact pinned ONNX files. Packages built with `--model-bundle` load validated Demucs assets directly and seed Whisper plus the beat-this `small0` checkpoint when those engines are included.
+Downloaded files live in `<TUNEFORGE_DATA_DIR>/cache/models/v1/<family>/<artifact ID>/`.
+The identity comes from the pinned file digest or the set of file names, sizes, and digests.
+A verified cache works offline. First use makes one bounded attempt per required file
+against its selected publisher. Integrity failures stop acquisition and leave the installed
+set unchanged. Retry the operation to make another attempt. The installer leaves older
+Torch, Hugging Face, Whisper, and TuneForge caches untouched.
+
+The [app model catalog](app/model-catalog.json) records model family and variant across
+artifact formats. Its `origin` field records the weights' relationship to TuneForge
+(`upstream`, `fine-tuned`, or `tuneforge-trained`). Each current entry uses upstream
+weights and records any format conversion separately. A pinned mirror revision selects the
+TuneForge Hugging Face repository at `<family>/<filename>` for downloads. Desktop Beat This
+and Whisper use those pins. LV Chordia still loads the five checkpoints bundled with its
+dependency. The catalog retains the original source and revision for provenance.
+
+`pnpm setup:dev` prepares Test model files. Desktop Advanced Chords packs seed the pinned
+ONNX pair. An explicit `--model-bundle` also seeds verified Whisper and optional Beat This
+assets and loads validated Demucs assets directly.
 
 ## Chord backends
 

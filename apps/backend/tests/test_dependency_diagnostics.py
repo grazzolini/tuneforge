@@ -104,7 +104,10 @@ def test_demucs_worker_failure_reports_safe_cache_diagnostic(
     assert exc_info.value.details == {
         "dependency": "demucs",
         "operation": "stem separation",
-        "remediation": "Re-run local setup to replace Demucs model assets, then retry stem separation.",
+        "remediation": (
+            "Connect to the internet and retry stem separation "
+            "to replace the corrupt model for this profile."
+        ),
         "cache_status": "corrupt",
     }
     assert "/Users/private" not in str(exc_info.value.details)
@@ -265,6 +268,10 @@ def test_whisper_runtime_failure_reports_safe_cache_diagnostic(
             raise RuntimeError("checksum mismatch in /Users/private/.cache/whisper/turbo.pt")
 
     monkeypatch.setattr(lyrics, "_load_runtime", lambda: (fake_torch, FakeWhisper()))
+    monkeypatch.setattr(
+        lyrics, "_load_verified_whisper",
+        lambda runtime, name, device, cache: runtime.load_model(name, device=device, download_root=str(cache)),
+    )
 
     with pytest.raises(AppError) as exc_info:
         lyrics.transcribe_project_lyrics_in_process(
@@ -278,7 +285,10 @@ def test_whisper_runtime_failure_reports_safe_cache_diagnostic(
     assert exc_info.value.details == {
         "dependency": "whisper",
         "operation": "lyrics generation",
-        "remediation": "Re-run local setup to replace the Whisper model asset, then retry lyrics generation.",
+        "remediation": (
+            "Connect to the internet and retry lyrics generation "
+            "to replace the corrupt model for this profile."
+        ),
         "cache_status": "corrupt",
     }
     assert "/Users/private" not in str(exc_info.value.details)
@@ -356,7 +366,7 @@ def test_configured_demucs_cache_error_details_use_safe_fields(
     assert exc_info.value.details == {
         "dependency": "demucs",
         "operation": "stem separation",
-        "remediation": "Re-run local setup to download Demucs model assets, then retry stem separation.",
+        "remediation": "Repair the configured Demucs model repository or reinstall the model bundle, then retry.",
         "cache_status": "missing",
     }
     assert str(tmp_path) not in str(exc_info.value.details)

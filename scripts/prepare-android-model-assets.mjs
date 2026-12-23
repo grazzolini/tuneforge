@@ -1,30 +1,21 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { resolveDevProfile } from "./dev.mjs";
+import { catalogAsset, MODEL_CATALOG } from "./model-bundle-metadata.mjs";
 
 export const beatThisAndroidAsset = {
-  family: "beat-this",
-  revision: "895b249c4ccabaedc0770b12935c2b7b2f60e145",
-  fileName: "beat-this-small0.pte",
-  size: 9_820_680,
-  sha256: "03b512e135edeb4f4644a7f05fa13ae20ba676484997548f81118fec13d42293",
+  family: MODEL_CATALOG.android.beat_this.family, ...catalogAsset(MODEL_CATALOG.android.beat_this),
 };
-beatThisAndroidAsset.url = `https://huggingface.co/grazzolini/tuneforge-models/resolve/${beatThisAndroidAsset.revision}/beat-this/${beatThisAndroidAsset.fileName}`;
-export const cremaAndroidAssets = [
-  { family: "crema", revision: "895b249c4ccabaedc0770b12935c2b7b2f60e145",
-    fileName: "crema-0.2.0-opset18.onnx", size: 2_193_804,
-    sha256: "a903f9709821fccebb31d4e93d7d783642faaa90859f45f308c0f9131cc7ca59" },
-  { family: "crema", revision: "895b249c4ccabaedc0770b12935c2b7b2f60e145",
-    fileName: "crema-0.2.0-runtime-state.json", size: 3_790,
-    sha256: "3744bf9ecb47de7194cb9f250fba26678ea347911af32ec4813645d5e033aca2" },
-];
-for (const asset of cremaAndroidAssets) {
-  asset.url = `https://huggingface.co/grazzolini/tuneforge-models/resolve/${asset.revision}/crema/${asset.fileName}`;
-}
+export const cremaAndroidAssets = MODEL_CATALOG.crema.map((entry) => ({
+  family: entry.family, ...catalogAsset(entry),
+}));
+export const whisperAndroidAsset = {
+  family: MODEL_CATALOG.android.whisper.family, ...catalogAsset(MODEL_CATALOG.android.whisper),
+};
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const demucs = JSON.parse(fs.readFileSync(path.join(root, "packaging/demucs/models.json"), "utf8"))
@@ -38,11 +29,13 @@ export const demucsAndroidAsset = {
   url: `https://huggingface.co/${demucs.repo_id}/resolve/${demucs.revision}/${weight.file_name}`,
 };
 
-export function cachedDemucsModel(env = process.env, home = os.homedir()) {
-  const cache = env.HF_HUB_CACHE || env.HUGGINGFACE_HUB_CACHE
-    || path.join(env.HF_HOME || path.join(env.XDG_CACHE_HOME || path.join(home, ".cache"), "huggingface"), "hub");
-  return path.join(cache, `models--${demucs.repo_id.replaceAll("/", "--")}`,
-    "snapshots", demucs.revision, weight.file_name);
+export function cachedDemucsModel(env = process.env, home) {
+  const dataRoot = resolveDevProfile([], { env, home }).dataRoot;
+  const inventory = [...demucs.files]
+    .sort((a, b) => a.file_name < b.file_name ? -1 : Number(a.file_name > b.file_name))
+    .map((file) => `${file.file_name}\t${file.size}\t${file.sha256}\n`).join("");
+  const identity = crypto.createHash("sha256").update(inventory).digest("hex");
+  return path.join(dataRoot, "cache", "models", "v1", "demucs", identity, weight.file_name);
 }
 
 const assetRoot = path.join(root, "apps/desktop/src-tauri/target/android-model-assets");
@@ -85,7 +78,7 @@ export async function prepareAndroidModelAssets({
     process.env.TUNEFORGE_ANDROID_CREMA_RUNTIME_STATE],
   destinationRoot = assetRoot,
   bundle = true,
-  demucsSource = cachedDemucsModel(),
+  demucsSource,
   fetchImpl = fetch,
   specs = bundle ? [beatThisAndroidAsset, ...cremaAndroidAssets, demucsAndroidAsset] : [demucsAndroidAsset],
   createWriteStreamImpl = fs.createWriteStream,
@@ -105,19 +98,29 @@ export async function prepareAndroidModelAssets({
       const familyRoot = path.join(stagingRoot, spec.family);
       fs.mkdirSync(familyRoot, { recursive: true });
       const temporary = path.join(familyRoot, spec.fileName);
-      const cached = spec.family === "demucs" ? demucsSource : undefined;
+      const cached = spec.family === "demucs" ? demucsSource ?? cachedDemucsModel() : undefined;
       const local = sources[index] ?? (cached && verify(cached, spec) ? cached : undefined);
       if (local) {
         fs.copyFileSync(path.resolve(local), temporary, fs.constants.COPYFILE_EXCL);
       } else {
-        const response = await fetchImpl(spec.url, { redirect: "follow" });
+        const response = await fetchImpl(spec.url, { redirect: "follow", signal: AbortSignal.timeout(1_800_000) });
         await downloadVerifiedAsset(response, temporary, spec, createWriteStreamImpl);
       }
       if (!verify(temporary, spec)) throw new Error(`${spec.family} Android model failed size or SHA-256 verification.`);
       syncPath(temporary);
     }
-    const manifest = { version: 1, assets: specs.map((spec) => ({ ...spec, bundled: bundle,
-      relativePath: `models/${spec.family}/${spec.fileName}` })) };
+    const whisperDescriptor = path.join(stagingRoot, "whisper.properties");
+    const descriptor = androidWhisperDescriptor();
+    fs.writeFileSync(whisperDescriptor, descriptor, { flag: "wx" });
+    syncPath(whisperDescriptor);
+    const manifest = {
+      version: 1,
+      assets: specs.map((spec) => ({ ...spec, bundled: bundle, relativePath: `models/${spec.family}/${spec.fileName}` })),
+      whisper: {
+        ...whisperAndroidAsset, bundled: false, descriptorPath: "models/whisper.properties",
+        descriptorSha256: crypto.createHash("sha256").update(descriptor).digest("hex"),
+      },
+    };
     const manifestPath = path.join(stagingRoot, "manifest.json");
     fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, { flag: "wx" });
     syncPath(manifestPath);
@@ -139,6 +142,12 @@ export async function prepareAndroidModelAssets({
     fs.rmSync(stagingRoot, { recursive: true, force: true });
     fs.rmSync(backupRoot, { recursive: true, force: true });
   }
+}
+
+export function androidWhisperDescriptor(asset = whisperAndroidAsset) {
+  const { revision, fileName, url, size, sha256 } = asset;
+  return Object.entries({ revision, fileName, url, size, sha256 })
+    .map(([name, value]) => `${name}=${value}\n`).join("");
 }
 
 export function cleanAndroidModelAssets(destinationRoot = assetRoot) {

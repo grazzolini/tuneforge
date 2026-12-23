@@ -336,7 +336,18 @@ output for Demucs input decoding. Missing or invalid payloads fail package
 preparation or launch clearly; validators reject Homebrew/MacPorts linkage. Development keeps host
 lookup and explicit overrides. System microphone volume control uses CoreAudio.
 
-Production (`--release`) Demucs, Whisper, and beat-this weights use their normal caches and download on first use if missing. Default Test packages use private model caches beneath their Test data root. Demucs uses immutable Hugging Face YAML+safetensors in the standard Hub cache: `HF_HUB_CACHE`, legacy `HUGGINGFACE_HUB_CACHE`, `HF_HOME/hub`, `XDG_CACHE_HOME/huggingface/hub`, then `~/.cache/huggingface/hub`. `TUNEFORGE_DATA_DIR` does not control the upstream Demucs, Whisper, or beat-this caches. Desktop Advanced Chords retains its exact verified ONNX model/runtime-state package behavior. Android downloads the same coherent pair on first use unless `--model-bundle` embeds it for first-launch offline use. Advanced Chords excludes the Crema Python package, TensorFlow, Keras, and their HDF5 model-loading closure; preserved LV Chordia support still brings its declared `h5py` dependency. LV Chordia ships exactly five validated checkpoints. `--model-bundle` independently stages required Demucs and Whisper weights, Android Crema model/state, plus beat-this `small0` when included; Demucs is validated and loaded directly from its pinned bundle path without copying into the Hugging Face cache.
+Desktop packages use their active data directory's
+`cache/models/v1/<family>/<artifact ID>/` for downloaded assets. Test and production keep
+independent caches. Default desktop Advanced Chords still includes its verified Crema ONNX
+pair. LV Chordia still ships five validated checkpoints. Android uses the cache under
+`Context.getFilesDir()/cache/models/v1` and verifies the Crema pair on first use. An opt-in
+`--model-bundle` can include the Android pair, Beat This PTE, and Demucs checkpoint. On
+desktop it stages the selected Whisper models and optional Beat This checkpoint. Explicit
+Demucs bundles load directly from their pinned package paths. macOS package preparation
+may read verified Test files and writes downloaded staging inputs into a disposable directory.
+
+Advanced Chords excludes the Crema Python package, TensorFlow, Keras, and their HDF5
+model-loading dependencies. LV Chordia retains its separate `h5py` dependency.
 
 ## Android
 
@@ -662,13 +673,10 @@ Beat Analysis request that ultimately fails during first-use download, load, run
 analysis fails the job rather than switching engines; explicit Built-in Beat Analysis requests do
 not probe beat-this.
 
-With `--release`, the Flatpak grants access to `xdg-data/tuneforge`, `xdg-cache/torch`, and
-`xdg-cache/whisper`. Packaged runs therefore use the same data root and model caches as
-`pnpm dev --production-data`: `~/.local/share/tuneforge`, `~/.cache/torch`, and
-`~/.cache/whisper`. Default `pnpm dev` uses derived test storage. Do not run the Flatpak
-app and `pnpm dev --production-data` against that shared library at the same time;
-SQLite is local and TuneForge is not designed for concurrent backends writing the same
-library.
+With `--release`, the Flatpak grants access to `xdg-data/tuneforge`. Packaged runs
+share `~/.local/share/tuneforge` and its `cache/models/v1` with
+`pnpm dev --production-data`. Default `pnpm dev` uses derived Test storage.
+Run one backend at a time for a shared library.
 
 ## Flatpak Local Repo Installs
 

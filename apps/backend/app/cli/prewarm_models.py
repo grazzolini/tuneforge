@@ -31,7 +31,6 @@ from app.services.vocal_substem_model import resolve_mega53, vocal_substem_capab
 from app.utils.model_cache import (
     InvalidModelFile,
     format_invalid_model_files,
-    remove_invalid_model_files,
 )
 
 
@@ -117,7 +116,6 @@ def _verify_or_prewarm_whisper(model_name: str) -> None:
     if _has_unsupported_cache_files(invalid_files):
         sys.stdout.write(f"Whisper {model_name} model cache verification skipped.\n")
         return
-    remove_invalid_model_files(invalid_files)
     preload_whisper_model(model_name)
     invalid_after_prewarm = invalid_whisper_model_cache_files(model_name)
     if invalid_after_prewarm:
@@ -135,7 +133,6 @@ def _verify_or_prewarm_beat_this(checkpoint: str) -> None:
     if _has_unsupported_cache_files(invalid_files):
         sys.stdout.write(f"beat-this {checkpoint} checkpoint cache verification skipped.\n")
         return
-    remove_invalid_model_files(invalid_files)
     preload_beat_this_checkpoint(checkpoint)
     invalid_after_prewarm = invalid_beat_this_checkpoint_cache_files(checkpoint)
     if invalid_after_prewarm:

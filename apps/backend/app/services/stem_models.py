@@ -7,7 +7,6 @@ from typing import Any
 
 from app.config import get_settings
 from app.dependency_diagnostics import (
-    DEMUCS_CACHE_REMEDIATION,
     DEMUCS_DEPENDENCY_REMEDIATION,
     dependency_diagnostic_error,
 )
@@ -197,14 +196,7 @@ def stem_source_for_artifact_type(artifact_type: str) -> str | None:
 
 
 def _demucs_cache_unavailable(message: str, *, cache_status: str) -> StemModelAvailability:
-    if cache_status == "unreadable":
-        remediation = (
-            "Fix local cache permissions or re-run setup from an account that can read the model cache."
-        )
-    elif cache_status == "corrupt":
-        remediation = "Re-run local setup to replace Demucs model assets, then retry stem separation."
-    else:
-        remediation = DEMUCS_CACHE_REMEDIATION
+    remediation = "Repair the configured Demucs model repository or reinstall the model bundle, then retry."
     return StemModelAvailability(False, message, remediation, cache_status)
 
 

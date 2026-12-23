@@ -8,6 +8,7 @@ import tempfile
 from pathlib import Path
 
 from app.engines.demucs_cache import (
+    demucs_artifacts,
     format_invalid_demucs_hf_cache_files,
     invalid_demucs_hf_cache_files,
     preload_demucs_hf_cache,
@@ -15,6 +16,7 @@ from app.engines.demucs_cache import (
     resolved_demucs_hf_cache_files,
     validate_demucs_model_repo,
 )
+from app.utils.model_cache import import_prepared_model_files
 
 
 def default_prepared_demucs_model_repo_path() -> Path:
@@ -36,15 +38,19 @@ def prepare_demucs_model_repo(
     cache_dir: Path | None = None,
     cache_only: bool = False,
     manifest_path: Path | None = None,
+    source_cache: Path | None = None,
 ) -> None:
     if cache_only:
         invalid = invalid_demucs_hf_cache_files(manifest_path=manifest_path, cache_dir=cache_dir)
         if invalid:
             raise RuntimeError(
-                "Demucs Hugging Face cache-only preparation requires valid cached files: "
+                "Demucs cache-only preparation requires valid cached files: "
                 f"{format_invalid_demucs_hf_cache_files(invalid)}"
             )
     else:
+        if source_cache is not None:
+            for model in read_demucs_hf_models(manifest_path):
+                import_prepared_model_files(source_cache, "demucs", demucs_artifacts(model))
         preload_demucs_hf_cache(manifest_path=manifest_path, cache_dir=cache_dir)
 
     models = read_demucs_hf_models(manifest_path)
@@ -82,6 +88,7 @@ def main(argv: list[str] | None = None) -> int:
         prepare_demucs_model_repo(
             _resolve_cli_path(args.output),
             cache_dir=_resolve_cli_path(args.cache) if args.cache is not None else None,
+            source_cache=_resolve_cli_path(args.source_cache) if args.source_cache is not None else None,
             cache_only=args.cache_only or _env_flag("TUNEFORGE_DEMUCS_CACHE_ONLY"),
         )
     except Exception as exc:
@@ -94,10 +101,11 @@ def main(argv: list[str] | None = None) -> int:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m app.cli.prepare_demucs_models",
-        description="Prepare a verified local Demucs model repository from the Hugging Face cache.",
+        description="Prepare a local Demucs repository from verified TuneForge model assets.",
     )
     parser.add_argument("--output", type=Path, default=default_prepared_demucs_model_repo_path())
-    parser.add_argument("--cache", type=Path, help="Explicit Hugging Face Hub cache root.")
+    parser.add_argument("--cache", type=Path, help="Explicit canonical TuneForge Demucs family directory.")
+    parser.add_argument("--source-cache", type=Path, help="Read-only TuneForge model cache root.")
     parser.add_argument(
         "--cache-only",
         action="store_true",

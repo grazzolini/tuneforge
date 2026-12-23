@@ -8,6 +8,9 @@ download, installation, verification, signature, and publication instructions.
 ### Changed
 
 - Generate guitar voicings faster when opening the Chord Dictionary, with the same rankings and saved choices.
+- Keep downloaded models in each TuneForge profile. Verified models work offline after
+  installation. Updating may require a fresh download while the older cache remains on disk.
+
 
 ## [1.9.0] - 2026-11-17
 

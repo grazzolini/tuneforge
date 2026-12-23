@@ -64,8 +64,8 @@ test("test mode isolates inherited model and transport overrides", (t) => {
   const f = fixture(t);
   const env = { ...f.env, TORCH_HOME: "/production/torch", HF_HOME: "/production/hf", HF_HUB_CACHE: "/production/hub", HUGGINGFACE_HUB_CACHE: "/production/hub", TRANSFORMERS_CACHE: "/production/transformers", XDG_CACHE_HOME: "/production/cache", TUNEFORGE_LYRICS_CACHE_DIR: "/production/whisper", TUNEFORGE_MODEL_BUNDLE_DIR: "/production/bundle", TUNEFORGE_DEMUCS_MODEL_REPO: "/production/models", TUNEFORGE_SYNC_TRANSPORT_DATA_DIR: "/production/sync" };
   const resolved = resolveDevProfile([], { env, ...f.options });
-  for (const key of ["TORCH_HOME", "HF_HOME", "TUNEFORGE_LYRICS_CACHE_DIR", "TUNEFORGE_SYNC_TRANSPORT_DATA_DIR"]) assert.ok(resolved.env[key].startsWith(resolved.dataRoot + path.sep));
-  for (const key of ["TUNEFORGE_DEMUCS_MODEL_REPO", "TUNEFORGE_MODEL_BUNDLE_DIR", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "TRANSFORMERS_CACHE"]) assert.equal(resolved.env[key], undefined);
+  for (const key of ["TUNEFORGE_SYNC_TRANSPORT_DATA_DIR"]) assert.ok(resolved.env[key].startsWith(resolved.dataRoot + path.sep));
+  for (const key of ["TORCH_HOME", "HF_HOME", "TUNEFORGE_LYRICS_CACHE_DIR", "TUNEFORGE_DEMUCS_MODEL_REPO", "TUNEFORGE_MODEL_BUNDLE_DIR", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "TRANSFORMERS_CACHE"]) assert.equal(resolved.env[key], undefined);
 });
 
 test("both dev modes preserve inherited tool-cache settings, including absent XDG_CACHE_HOME", (t) => {
@@ -126,7 +126,8 @@ test("Flatpak test derives selected storage mode and grants", () => {
     const root = deriveTestRoot(flatpakProductionRoot({ sandboxData }), "linux");
     assert.ok(result.includes("--env=TUNEFORGE_DATA_DIR=" + root));
     assert.ok(result.includes("--env=TUNEFORGE_SYNC_TRANSPORT_DATA_DIR=" + root + "/sync-transport"));
-    assert.ok(result.includes("--env=TORCH_HOME=" + root + "/cache/torch"));
+    assert.ok(result.includes("--env=TUNEFORGE_DATA_DIR=" + root));
+    assert.doesNotMatch(result, /TORCH_HOME|HF_HOME|TUNEFORGE_LYRICS_CACHE_DIR|xdg-cache\/(torch|whisper)/);
     assert.ok(result.includes("TUNEFORGE_PACKAGE_DATA_ROOT: " + flatpakProductionRoot({ sandboxData })));
     assert.equal(result.includes("--filesystem=xdg-data/tuneforge-test:create"), !sandboxData);
     assert.equal(result.includes("--filesystem=xdg-cache/torch:create"), false);

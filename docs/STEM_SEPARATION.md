@@ -31,15 +31,13 @@ commits and exact YAML+safetensors file metadata from `packaging/demucs/models.j
 
 1. `TUNEFORGE_DEMUCS_MODEL_REPO`, when configured.
 2. A validated `TUNEFORGE_MODEL_BUNDLE_DIR/demucs` directory.
-3. The standard Hugging Face Hub cache/download path: `HF_HUB_CACHE`, legacy
-   `HUGGINGFACE_HUB_CACHE`, `HF_HOME/hub`, `XDG_CACHE_HOME/huggingface/hub`, then
-   `~/.cache/huggingface/hub`.
+3. Verified TuneForge files at `<active data root>/cache/models/v1/demucs/<artifact ID>/`,
+   acquired from the pinned publisher revisions when required.
 
-`pnpm setup:dev` verifies both supported model bags by size and SHA-256 and downloads only
-missing or individually corrupt files. A verified warm cache performs no network download.
-If setup prewarm is skipped, the first stem job performs the same pinned download and later
-runs reuse it. Public repositories do not require `HF_TOKEN`. `TUNEFORGE_DATA_DIR` does not
-control the upstream Demucs, Whisper, or beat-this caches.
+`pnpm setup:dev` verifies both supported model bags in the guarded Test profile and
+downloads missing or corrupt files. A warm valid cache works offline. If setup was skipped,
+the first stem job can download from the same immutable publisher locations. Downloads are
+anonymous. Legacy Hugging Face, Torch, Whisper, and TuneForge caches are left alone.
 
 Explicit local repositories use this layout:
 
@@ -141,7 +139,7 @@ In Studio Processing, select the source track or a saved mix with a six-stem Voc
 and choose **Refine Vocals**. Mega53 reads the associated app-managed mix and uses its lead and
 backing estimates to split the existing Vocals track. The other coarse stems are optional.
 The first explicit action can download 1.37 GB from the publisher. Later actions use verified
-files under the active data root at `cache/models/mega53/v1.0.21`. Development setup prewarms
+files under the active data root at `cache/models/v1/mega53/<artifact ID>/`. Development setup prewarms
 this cache unless model prewarm is skipped.
 
 The job uses `TUNEFORGE_STEM_DEVICE` and the existing Torch device selection. MPS uses CPU

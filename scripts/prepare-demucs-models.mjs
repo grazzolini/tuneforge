@@ -1,4 +1,6 @@
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -98,4 +100,33 @@ function safeFileName(value) {
 
 function safePathComponent(value) {
   return safeFileName(value) && value !== "." && value !== "..";
+}
+
+
+if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
+  const { resolveDevProfile } = await import("./dev.mjs");
+  const args = process.argv.slice(2).filter((arg, index) => index !== 0 || arg !== "--");
+  const profile = resolveDevProfile();
+  const env = {
+    ...profile.env,
+    TUNEFORGE_DEMUCS_PREPARE_BASE_DIR: process.env.INIT_CWD || process.cwd(),
+  };
+  const cacheOnly = args.includes("--cache-only") || /^(1|yes|true)$/i.test(env.TUNEFORGE_DEMUCS_CACHE_ONLY ?? "");
+  const explicitCache = args.some((arg) => arg === "--cache" || arg.startsWith("--cache="));
+  let staging;
+  try {
+    if (!cacheOnly && !explicitCache && !args.some((arg) => arg === "--help" || arg === "-h")) {
+      staging = mkdtempSync(path.join(tmpdir(), "tuneforge-demucs-prepare-"));
+      env.TUNEFORGE_DATA_DIR = staging;
+      args.push("--source-cache", path.join(profile.dataRoot, "cache", "models", "v1"));
+    }
+    const command = path.join(workspaceRoot, "scripts/run-backend-module.sh");
+    const result = spawnSync("bash", [command, "app.cli.prepare_demucs_models", ...args], {
+      cwd: workspaceRoot, env, stdio: "inherit",
+    });
+    if (result.error) throw result.error;
+    process.exitCode = result.status ?? 1;
+  } finally {
+    if (staging) rmSync(staging, { recursive: true, force: true });
+  }
 }

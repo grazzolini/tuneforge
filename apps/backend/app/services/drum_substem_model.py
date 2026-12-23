@@ -3,9 +3,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -13,13 +13,19 @@ from pathlib import Path
 from typing import Any
 from urllib.request import urlopen
 
-from huggingface_hub import hf_hub_download, try_to_load_from_cache
-
 from app.config import get_settings
 from app.engines.drumsep_identity import CONVERTER_VERSION, RAW_SHA256, RAW_SIZE_BYTES
 from app.errors import JobCancelledError
 from app.services.stem_models import configured_stem_model_repo
 from app.utils.hashing import file_sha256
+from app.utils.model_cache import (
+    MODEL_DOWNLOAD_TIMEOUT,
+    ModelArtifact,
+    expected_model_files,
+    install_model_files,
+    model_cache_root,
+    model_install_lock,
+)
 
 DRUMSEP_MODEL_ID = "drumsep"
 DRUMSEP_CHECKPOINT_CLASS = "demucs.hdemucs.HDemucs"
@@ -94,13 +100,14 @@ def _cached_path(checkpoint: DrumSepCheckpoint) -> Path | None:
     repo = configured_stem_model_repo()
     if repo is not None:
         return repo / DRUMSEP_MODEL_ID / checkpoint.revision / checkpoint.file_name
-    try:
-        resolved = try_to_load_from_cache(
-            checkpoint.repo_id, checkpoint.file_name, revision=checkpoint.revision
-        )
-    except OSError:
-        return None
-    return Path(resolved) if isinstance(resolved, str) else None
+    return expected_model_files(DRUMSEP_MODEL_ID, (drumsep_artifact(checkpoint),))[0].path
+
+
+def drumsep_artifact(checkpoint: DrumSepCheckpoint) -> ModelArtifact:
+    source = f"https://huggingface.co/{checkpoint.repo_id}/resolve/{checkpoint.revision}"
+    return ModelArtifact(
+        checkpoint.file_name, checkpoint.size_bytes, checkpoint.sha256, f"{source}/{checkpoint.file_name}"
+    )
 
 
 def _verified(path: Path | None, checkpoint: DrumSepCheckpoint) -> bool:
@@ -117,7 +124,7 @@ def _verified(path: Path | None, checkpoint: DrumSepCheckpoint) -> bool:
 
 
 def _google_cache_dir() -> Path:
-    return get_settings().cache_root / "models" / DRUMSEP_MODEL_ID / GOOGLE_REVISION
+    return model_cache_root() / DRUMSEP_MODEL_ID / RAW_SHA256
 
 
 def _google_raw_path() -> Path:
@@ -125,12 +132,14 @@ def _google_raw_path() -> Path:
 
 
 def _google_converted_path() -> Path:
-    return _google_cache_dir() / "drumsep.safetensors"
+    return _google_cache_dir() / f"converted-{CONVERTER_VERSION}" / "drumsep.safetensors"
 
 
 def _google_converted_info() -> tuple[str, int] | None:
     path = _google_converted_path()
     manifest = path.with_suffix(".json")
+    if path.is_symlink() or path.parent.is_symlink() or manifest.is_symlink():
+        return None
     try:
         raw: Any = json.loads(manifest.read_text(encoding="utf-8"))
         if (
@@ -165,6 +174,7 @@ def _download_google_raw(target: Path, *, should_cancel: Callable[[], bool] | No
     import hashlib
 
     digest = hashlib.sha256()
+    expiry = time.monotonic() + MODEL_DOWNLOAD_TIMEOUT
     size = 0
     with urlopen(GOOGLE_URL, timeout=30) as response, target.open("wb") as output:
         content_type = response.headers.get("Content-Type", "").split(";", 1)[0].lower()
@@ -173,7 +183,9 @@ def _download_google_raw(target: Path, *, should_cancel: Callable[[], bool] | No
         while True:
             if should_cancel and should_cancel():
                 raise JobCancelledError()
-            block = response.read(1024 * 1024)
+            if time.monotonic() >= expiry:
+                raise RuntimeError("DrumSep download timed out; retry the job.")
+            block = getattr(response, "read1", response.read)(1024 * 1024)
             if not block:
                 break
             size += len(block)
@@ -222,20 +234,43 @@ def _resolve_google_checkpoint(
     register_process: Callable[[subprocess.Popen[str]], None] | None,
     unregister_process: Callable[[], None] | None,
 ) -> tuple[DrumSepCheckpoint, Path]:
+    with model_install_lock(_google_cache_dir(), should_cancel):
+        return _resolve_locked_google_checkpoint(
+            allow_download=allow_download,
+            should_cancel=should_cancel,
+            register_process=register_process,
+            unregister_process=unregister_process,
+        )
+
+
+def _remove_conversion_directory(path: Path) -> None:
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
+
+
+def _resolve_locked_google_checkpoint(
+    *, allow_download: bool, should_cancel: Callable[[], bool] | None,
+    register_process: Callable[[subprocess.Popen[str]], None] | None,
+    unregister_process: Callable[[], None] | None,
+) -> tuple[DrumSepCheckpoint, Path]:
     converted_info = _google_converted_info()
     if converted_info is not None:
         return _google_checkpoint(*converted_info), _google_converted_path()
     cache_dir = _google_cache_dir()
     raw_path = _google_raw_path()
     raw_verified = (
-        raw_path.is_file() and raw_path.stat().st_size == RAW_SIZE_BYTES
+        not raw_path.is_symlink() and raw_path.is_file() and raw_path.stat().st_size == RAW_SIZE_BYTES
         and file_sha256(raw_path) == RAW_SHA256
     )
     if not raw_verified and not allow_download:
         raise RuntimeError("Verified DrumSep checkpoint is missing; authorize download to refine drums.")
     cache_dir.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".drumsep-", dir=cache_dir) as staged_name:
-        staged = Path(staged_name)
+    staged = cache_dir / ".conversion.partial"
+    _remove_conversion_directory(staged)
+    staged.mkdir(mode=0o700)
+    try:
         if not raw_verified:
             staged_raw = staged / "49469ca8.th"
             _download_google_raw(staged_raw, should_cancel=should_cancel)
@@ -260,8 +295,15 @@ def _resolve_google_checkpoint(
         }), encoding="utf-8")
         if should_cancel and should_cancel():
             raise JobCancelledError()
-        os.replace(staged_converted, _google_converted_path())
-        os.replace(staged_manifest, _google_converted_path().with_suffix(".json"))
+        completed = staged / "verified"
+        completed.mkdir()
+        staged_converted.rename(completed / staged_converted.name)
+        staged_manifest.rename(completed / staged_manifest.name)
+        destination = _google_converted_path().parent
+        _remove_conversion_directory(destination)
+        completed.replace(destination)
+    finally:
+        _remove_conversion_directory(staged)
     return _google_checkpoint(converted_sha, converted_size), _google_converted_path()
 
 
@@ -314,11 +356,9 @@ def resolve_drumsep_checkpoint(
             raise RuntimeError("Verified DrumSep checkpoint is missing; authorize download to refine drums.")
         if configured_stem_model_repo() is not None:
             raise RuntimeError("Configured local DrumSep model repository is missing a verified checkpoint.")
-        downloaded = hf_hub_download(
-            checkpoint.repo_id, checkpoint.file_name, revision=checkpoint.revision,
-            force_download=path is not None,
-        )
-        path = Path(downloaded)
+        path = install_model_files(
+            DRUMSEP_MODEL_ID, (drumsep_artifact(checkpoint),), is_cancelled=should_cancel,
+        )[0].path
     if not _verified(path, checkpoint):
         raise RuntimeError("Downloaded DrumSep checkpoint failed full SHA-256 verification.")
     assert path is not None

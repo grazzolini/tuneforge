@@ -14,13 +14,13 @@ DEMUCS_DEPENDENCY_REMEDIATION = (
     "Install the local backend stem dependencies, then retry stem separation."
 )
 DEMUCS_CACHE_REMEDIATION = (
-    "Re-run local setup to download Demucs model assets, then retry stem separation."
+    "Connect to the internet and retry stem separation to download the model for this profile."
 )
 WHISPER_DEPENDENCY_REMEDIATION = (
     "Install the local backend lyrics dependencies, then retry lyrics generation."
 )
 WHISPER_CACHE_REMEDIATION = (
-    "Re-run local setup to download the Whisper model asset, then retry lyrics generation."
+    "Connect to the internet and retry lyrics generation to download the model for this profile."
 )
 SAFE_DIAGNOSTIC_DETAIL_KEYS = frozenset({"dependency", "operation", "remediation", "cache_status"})
 OPERATION_LABELS = {
@@ -88,16 +88,16 @@ def demucs_failure_error(*, cache_status: str | None = None) -> AppError:
     elif cache_status == "corrupt":
         message = "Demucs model cache is corrupt, so TuneForge cannot separate stems."
         remediation = (
-            "Re-run local setup to replace Demucs model assets, then retry stem separation."
+            "Connect to the internet and retry stem separation to replace the corrupt model for this profile."
         )
     elif cache_status == "unreadable":
         message = "Demucs model cache is unreadable, so TuneForge cannot separate stems."
         remediation = (
-            "Fix local cache permissions or re-run setup from an account that can read the model cache."
+            "Check model cache permissions and retry stem separation."
         )
     elif cache_status == "download_failed":
         message = "Demucs model download failed, so TuneForge cannot separate stems."
-        remediation = "Check local network access for first-run model download, then retry setup."
+        remediation = "Check your network connection and retry stem separation."
     else:
         message = "Demucs is unavailable, so TuneForge cannot separate stems."
         remediation = (
@@ -130,16 +130,17 @@ def whisper_failure_error(*, cache_status: str | None = None) -> AppError:
     elif cache_status == "corrupt":
         message = "Whisper model cache is corrupt, so TuneForge cannot generate lyrics."
         remediation = (
-            "Re-run local setup to replace the Whisper model asset, then retry lyrics generation."
+            "Connect to the internet and retry lyrics generation to replace the corrupt model for this profile."
         )
     elif cache_status == "unreadable":
-        message = "Whisper model cache is unreadable, so TuneForge cannot generate lyrics."
-        remediation = (
-            "Fix local cache permissions or re-run setup from an account that can read the model cache."
-        )
+        message = "Whisper could not access its model cache."
+        remediation = "Check model cache permissions and retry lyrics generation."
+    elif cache_status == "storage_full":
+        message = "There is insufficient space for the Whisper model."
+        remediation = "Free up space in the active TuneForge data directory and retry lyrics generation."
     elif cache_status == "download_failed":
         message = "Whisper model download failed, so TuneForge cannot generate lyrics."
-        remediation = "Check local network access for first-run model download, then retry setup."
+        remediation = "Check your network connection and retry lyrics generation."
     elif cache_status == "unsupported":
         message = "Whisper model is unsupported, so TuneForge cannot generate lyrics."
         remediation = "Choose a supported local Whisper model, then retry lyrics generation."

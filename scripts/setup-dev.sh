@@ -182,9 +182,22 @@ fi
 echo "Syncing backend dependencies..."
 uv "${backend_sync_args[@]}"
 
+run_model_setup() {
+  node --input-type=module -e '
+    import { spawnSync } from "node:child_process";
+    import { pathToFileURL } from "node:url";
+    const [, , entry, cwd, ...args] = process.argv;
+    const { resolveDevProfile } = await import(pathToFileURL(entry));
+    const env = resolveDevProfile([], { cwd }).env;
+    const result = spawnSync(".venv/bin/python", args, { env, stdio: "inherit" });
+    if (result.error) throw result.error;
+    process.exitCode = result.status ?? 1;
+  ' run-model-setup "${repo_root}/scripts/dev.mjs" "${repo_root}" "$@"
+}
+
 if [[ -n "${crema_onnx_model_dir}" ]]; then
   echo "Importing verified Crema ONNX model files..."
-  .venv/bin/python -c \
+  run_model_setup -c \
     'import sys; from pathlib import Path; from app.engines.crema_onnx import import_crema_onnx_model; import_crema_onnx_model(Path(sys.argv[1]))' \
     "${crema_onnx_model_dir}"
 fi
@@ -229,9 +242,9 @@ if [[ "${skip_model_prewarm}" -eq 0 ]]; then
   fi
   echo "Verifying model caches; preloading missing or invalid assets only..."
   if [[ "${#prewarm_args[@]}" -gt 0 ]]; then
-    .venv/bin/python -m app.cli.prewarm_models "${prewarm_args[@]}"
+    run_model_setup -m app.cli.prewarm_models "${prewarm_args[@]}"
   else
-    .venv/bin/python -m app.cli.prewarm_models
+    run_model_setup -m app.cli.prewarm_models
   fi
 fi
 

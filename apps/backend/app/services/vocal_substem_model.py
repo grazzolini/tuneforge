@@ -1,19 +1,19 @@
 from __future__ import annotations
 
-import fcntl
 import importlib.util
-import os
-import shutil
-import tempfile
-import time
 from collections.abc import Callable
 from functools import lru_cache
-from hashlib import sha256
 from pathlib import Path
-from urllib.request import urlopen
 
 from app.config import get_settings
 from app.errors import AppError, JobCancelledError
+from app.utils.model_cache import (
+    ModelAcquisitionError,
+    ModelArtifact,
+    expected_model_files,
+    install_model_files,
+    sha256_file,
+)
 
 MEGA53_MODEL = "mega53"
 MEGA53_REVISION = "v1.0.21"
@@ -27,26 +27,25 @@ _ASSETS = (
     (MEGA53_CONFIG, 4184, MEGA53_CONFIG_SHA256),
 )
 _RELEASE_URL = "https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download"
-_BLOCK_BYTES = 1024 * 1024 * 4
+_ARTIFACTS = tuple(
+    ModelArtifact(name, size, digest, f"{_RELEASE_URL}/{MEGA53_REVISION}/{name}")
+    for name, size, digest in _ASSETS
+)
 
 
 def mega53_cache_dir() -> Path:
-    return get_settings().cache_root / "models" / MEGA53_MODEL / MEGA53_REVISION
+    return expected_model_files(MEGA53_MODEL, _ARTIFACTS)[0].path.parent
 
 
 @lru_cache(maxsize=16)
 def _verified_file(path: Path, identity: tuple[int, ...], digest: str) -> bool:
-    checksum = sha256()
-    with path.open("rb") as handle:
-        while chunk := handle.read(_BLOCK_BYTES):
-            checksum.update(chunk)
-    return checksum.hexdigest() == digest
+    return sha256_file(path) == digest
 
 
 def _asset_verified(path: Path, size: int, digest: str) -> bool:
     try:
         stat = path.stat()
-        return path.is_file() and stat.st_size == size and _verified_file(
+        return not path.is_symlink() and path.is_file() and stat.st_size == size and _verified_file(
             path, (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns), digest,
         )
     except OSError:
@@ -77,26 +76,6 @@ def _check_cancel(should_cancel: Callable[[], bool] | None) -> None:
         raise JobCancelledError()
 
 
-def _download_asset(path: Path, name: str, size: int, digest: str, cancel: Callable[[], bool] | None) -> None:
-    total = 0
-    checksum = sha256()
-    with urlopen(f"{_RELEASE_URL}/{MEGA53_REVISION}/{name}", timeout=30) as response, path.open("xb") as output:
-        while True:
-            _check_cancel(cancel)
-            chunk = response.read(min(_BLOCK_BYTES, size - total + 1))
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > size:
-                raise ValueError("Mega53 download exceeded its pinned size.")
-            checksum.update(chunk)
-            output.write(chunk)
-        if total != size or checksum.hexdigest() != digest:
-            raise ValueError("Mega53 download did not match its pinned fingerprint.")
-        output.flush()
-        os.fsync(output.fileno())
-
-
 def resolve_mega53(
     *, allow_download: bool, should_cancel: Callable[[], bool] | None = None,
 ) -> tuple[Path, Path]:
@@ -107,32 +86,8 @@ def resolve_mega53(
         if not allow_download:
             raise AppError("STEM_MODEL_UNAVAILABLE", "Mega53 requires its verified model download.", status_code=409)
         try:
-            root.parent.mkdir(parents=True, exist_ok=True)
-            with (root.parent / ".download.lock").open("a") as lock:
-                while True:
-                    _check_cancel(should_cancel)
-                    try:
-                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        break
-                    except BlockingIOError:
-                        time.sleep(0.1)
-                if not _cache_verified(root):
-                    with tempfile.TemporaryDirectory(prefix=".mega53-", dir=root.parent) as staging:
-                        candidate = Path(staging) / root.name
-                        candidate.mkdir()
-                        for name, size, digest in _ASSETS:
-                            existing = root / name
-                            if _asset_verified(existing, size, digest):
-                                shutil.copyfile(existing, candidate / name)
-                            else:
-                                _download_asset(candidate / name, name, size, digest, should_cancel)
-                        _check_cancel(should_cancel)
-                        if not _cache_verified(candidate):
-                            raise ValueError("Mega53 cache failed byte verification.")
-                        if root.exists():
-                            root.replace(Path(staging) / "invalid")
-                        candidate.replace(root)
-        except (OSError, ValueError) as exc:
+            install_model_files(MEGA53_MODEL, _ARTIFACTS, is_cancelled=should_cancel)
+        except (OSError, ModelAcquisitionError) as exc:
             raise AppError(
                 "STEM_MODEL_UNAVAILABLE", "Could not acquire the verified Mega53 model.", status_code=409,
             ) from exc

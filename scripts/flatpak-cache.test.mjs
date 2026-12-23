@@ -75,8 +75,7 @@ test("test Flatpak uses private identity, data, cache, and extension refs", () =
   assert.match(generated, /install -Dm755 apps\/desktop\/src-tauri\/target\/release\/tuneforge \/app\/bin\/tuneforge-test/);
   assert.match(generated, /com\.tuneforge\.desktop\.test\.Torch\.Stack\.Nvidia\.Core/);
   assert.match(generated, /--env=TUNEFORGE_DATA_DIR=~\/\.local\/share\/tuneforge-test/);
-  assert.match(generated, /--env=TORCH_HOME=~\/\.local\/share\/tuneforge-test\/cache\/torch/);
-  assert.match(generated, /--env=HF_HOME=~\/\.local\/share\/tuneforge-test\/cache\/huggingface/);
+  assert.doesNotMatch(generated, /TORCH_HOME|HF_HOME|TUNEFORGE_LYRICS_CACHE_DIR|xdg-cache\/(torch|whisper)/);
   assert.doesNotMatch(generated, /--filesystem=xdg-data\/tuneforge:create|--filesystem=xdg-cache\/(torch|whisper)/);
   assert.equal(cacheNamespace(options).inputs.app.split("@")[0], TEST_PACKAGE.id);
   assert.throws(() => assertTestFlatpakOutputIsolation({

@@ -15,6 +15,14 @@ mkdir -p \
   "${fixture}/scripts"
 
 cp "${repo_root}/scripts/setup-dev.sh" "${fixture}/scripts/setup-dev.sh"
+mkdir -p "${fixture}/apps/backend/app" "${fixture}/apps/desktop/src-tauri" "${fixture}/test-home" "${fixture}/test-cache"
+for relative in \
+  scripts/dev.mjs scripts/package-profile.mjs scripts/storage-profile.mjs scripts/prepare-demucs-models.mjs \
+  apps/backend/app/storage-profile.json apps/desktop/src-tauri/tauri.conf.json; do
+  cp "${repo_root}/${relative}" "${fixture}/${relative}"
+done
+export SETUP_DEV_TEST_PROFILE_LOG="${fixture}/model-profile-calls"
+export SETUP_DEV_TEST_HOME="${fixture}/test-home"
 cp "${repo_root}/scripts/setup-dev-music-core-cache.mjs" "${fixture}/scripts/setup-dev-music-core-cache.mjs"
 export SETUP_DEV_TEST_NODE_CALLS="${fixture}/node-calls"
 cp "${repo_root}/scripts/sync-backend-default.sh" "${fixture}/scripts/sync-backend-default.sh"
@@ -46,6 +54,10 @@ set -euo pipefail
 python_args_file="${SETUP_DEV_TEST_PYTHON_ARGS:-${SYNC_BACKEND_TEST_PYTHON_ARGS:-}}"
 : "${python_args_file:?}"
 printf '%s\n' "$@" > "${python_args_file}"
+if [[ "${1:-}" != "-" && -n "${SETUP_DEV_TEST_PROFILE_LOG:-}" ]]; then
+  printf '%s|%s|%s\n' "${TUNEFORGE_DATA_DIR:-}" "${TUNEFORGE_DEMUCS_MODEL_REPO:-}" \
+    "${TUNEFORGE_MODEL_BUNDLE_DIR:-}" >> "${SETUP_DEV_TEST_PROFILE_LOG}"
+fi
 if [[ "${1:-}" == "-" ]]; then
   /bin/cat > "${SETUP_DEV_TEST_PYTHON_STDIN:-/dev/null}"
 fi
@@ -62,6 +74,9 @@ cat > "${fixture}/bin/node" <<'EOF'
 set -euo pipefail
 printf '%s %s\n' "${1##*/}" "${2:-}" >> "${SETUP_DEV_TEST_NODE_CALLS}"
 if [[ "${1:-}" == "${BASH_SOURCE[0]%/bin/node}/scripts/setup-dev-music-core-cache.mjs" ]]; then
+  exec "${SETUP_DEV_TEST_REAL_NODE}" "$@"
+fi
+if [[ "${1:-}" == "--input-type=module" ]]; then
   exec "${SETUP_DEV_TEST_REAL_NODE}" "$@"
 fi
 [[ "${1:-}" == "${BASH_SOURCE[0]%/bin/node}/scripts/build-music-core.mjs" ]] || exit 1
@@ -125,6 +140,10 @@ run_setup_dev() {
     SETUP_DEV_TEST_PYTHON_ARGS="${python_args_file}" \
     SETUP_DEV_TEST_PYTHON_STDIN="${python_stdin_file}" \
     SETUP_DEV_TEST_UV_ARGS="${setup_uv_args_file}" \
+    HOME="${SETUP_DEV_TEST_HOME}" \
+    TUNEFORGE_DATA_DIR="${fixture}/test-cache" \
+    TUNEFORGE_DEMUCS_MODEL_REPO="${fixture}/production-repo" \
+    TUNEFORGE_MODEL_BUNDLE_DIR="${fixture}/production-bundle" \
     /bin/bash "${fixture}/scripts/setup-dev.sh" \
       --skip-contracts \
       --skip-playwright-browsers \
@@ -212,7 +231,7 @@ cmp "${fixture}/expected-node-calls" "${SETUP_DEV_TEST_NODE_CALLS}"
 
 run_setup_dev "default"
 printf '%s\n' 'setup-dev-music-core-cache.mjs seed' 'build-music-core.mjs --target' \
-  'setup-dev-music-core-cache.mjs store' > "${fixture}/expected-node-calls"
+  'setup-dev-music-core-cache.mjs store' '--input-type=module -e' > "${fixture}/expected-node-calls"
 cmp "${fixture}/expected-node-calls" "${SETUP_DEV_TEST_NODE_CALLS}"
 assert_python_args "default" \
   -m \
@@ -371,5 +390,23 @@ printf '%s\n' sync --all-groups > "${fixture}/expected-legacy-sync-opt-out-uv-ar
 cmp "${fixture}/expected-legacy-sync-opt-out-uv-args" "${sync_uv_args_file}"
 printf '%s\n' - > "${fixture}/expected-legacy-sync-opt-out-python-args"
 cmp "${fixture}/expected-legacy-sync-opt-out-python-args" "${sync_python_args_file}"
+
+# Explicit local Crema import and the documented cache-only command use the same guarded root.
+: > "${SETUP_DEV_TEST_PROFILE_LOG}"
+run_setup_dev "explicit-model-import" --crema-onnx-model-dir "${fixture}/verified-crema"
+cat > "${fixture}/scripts/run-backend-module.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "$1" == "app.cli.prepare_demucs_models" && "$2" == "--cache-only" ]]
+printf '%s|%s|%s\n' "${TUNEFORGE_DATA_DIR:-}" "${TUNEFORGE_DEMUCS_MODEL_REPO:-}" \
+  "${TUNEFORGE_MODEL_BUNDLE_DIR:-}" >> "${SETUP_DEV_TEST_PROFILE_LOG}"
+EOF
+HOME="${SETUP_DEV_TEST_HOME}" TUNEFORGE_DATA_DIR="${fixture}/test-cache" \
+  TUNEFORGE_DEMUCS_MODEL_REPO="${fixture}/production-repo" \
+  TUNEFORGE_MODEL_BUNDLE_DIR="${fixture}/production-bundle" \
+  "${real_node}" "${fixture}/scripts/prepare-demucs-models.mjs" --cache-only
+[[ "$(wc -l < "${SETUP_DEV_TEST_PROFILE_LOG}" | tr -d ' ')" == "3" ]]
+[[ "$(sort -u "${SETUP_DEV_TEST_PROFILE_LOG}")" == "${fixture}/test-cache||" ]]
+[[ ! -e "${fixture}/production-repo" && ! -e "${fixture}/production-bundle" ]]
 
 echo "setup-dev and backend sync profile tests passed"

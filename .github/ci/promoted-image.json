@@ -1,6 +1,6 @@
 {
-  "digest": "sha256:2ab6e2efcde2843426ecdd008b462c4882a398edf5f6694e59db7ccdcad64957",
-  "producerFingerprint": "644cb756571c9b78d1c5053745c3deb4172220fec63b654933bd114b2b0a262c",
-  "sourceRevision": "f03e639cb62c831879f225e7ba5bcd70141da64f",
+  "digest": "sha256:a000b573d6e6940cd94bf5181c6bd2ebd77b4c67e110bde4c361f91258404bd1",
+  "producerFingerprint": "4ed5e4865a8498516a797ecad09b8950835b4ff1701c275fcddbfc92cd2c6ffb",
+  "sourceRevision": "244bb6b19748050f19dc22ece7900164231ac9df",
   "platform": "linux/amd64"
 }

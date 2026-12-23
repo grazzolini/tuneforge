@@ -4926,7 +4926,7 @@ mod desktop {
     }
 
     #[cfg(any(mobile, test))]
-    pub(crate) fn configure_preauth_database(connection: &rusqlite::Connection) -> Result<(), String> {
+    pub(crate) fn configure_preauth_database(connection: &mut rusqlite::Connection) -> Result<(), String> {
         PREAUTH.with(|slot| {
             if let Some(state) = slot.borrow().as_ref() {
                 state.check()?;
@@ -22379,8 +22379,8 @@ mod desktop {
             let started = Instant::now();
             let worker = thread::spawn(move || {
                 PREAUTH.with(|slot| *slot.borrow_mut() = Some(worker_state));
-                let connection = rusqlite::Connection::open(worker_path).unwrap();
-                configure_preauth_database(&connection).unwrap();
+                let mut connection = rusqlite::Connection::open(worker_path).unwrap();
+                configure_preauth_database(&mut connection).unwrap();
                 let result = connection.query_row("SELECT COUNT(*) FROM auth_probe", [], |row| row.get::<_, i64>(0));
                 PREAUTH.with(|slot| { slot.borrow_mut().take(); });
                 result
@@ -22399,8 +22399,8 @@ mod desktop {
                 let started = Instant::now();
                 let worker = thread::spawn(move || {
                     PREAUTH.with(|slot| *slot.borrow_mut() = Some(worker_state));
-                    let connection = rusqlite::Connection::open_in_memory().unwrap();
-                    configure_preauth_database(&connection).unwrap();
+                    let mut connection = rusqlite::Connection::open_in_memory().unwrap();
+                    configure_preauth_database(&mut connection).unwrap();
                     thread::sleep(delay);
                     let result = connection.query_row("WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM t WHERE n<10000000) SELECT sum(n) FROM t", [], |row| row.get::<_, i64>(0));
                     PREAUTH.with(|slot| { slot.borrow_mut().take(); });
@@ -22545,7 +22545,7 @@ pub(crate) fn preauth_database_deadline() -> Option<std::time::Instant> {
 }
 
 #[cfg(any(mobile, test))]
-pub(crate) fn configure_preauth_database(connection: &rusqlite::Connection) -> Result<(), String> {
+pub(crate) fn configure_preauth_database(connection: &mut rusqlite::Connection) -> Result<(), String> {
     desktop::configure_preauth_database(connection)
 }
 

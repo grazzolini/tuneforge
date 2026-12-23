@@ -375,9 +375,9 @@ fn auth_db_at_root(root: &Path) -> Result<Connection, String> {
     // Listener startup initializes the database before it accepts peers. Authentication
     // reads that initialized state; an unauthenticated peer cannot trigger migrations,
     // job recovery, identity creation, or revision materialization.
-    let connection = Connection::open_with_flags(root.join("mobile.sqlite3"), rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+    let mut connection = Connection::open_with_flags(root.join("mobile.sqlite3"), rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
         .map_err(|error| error.to_string())?;
-    crate::sync_transport::configure_preauth_database(&connection)?;
+    crate::sync_transport::configure_preauth_database(&mut connection)?;
     connection.query_row("SELECT 1 FROM sync_local_identities WHERE id = 'local'", [], |row| row.get::<_, i64>(0))
         .map_err(|error| format!("Sync authentication requires an initialized local identity: {error}"))?;
     Ok(connection)

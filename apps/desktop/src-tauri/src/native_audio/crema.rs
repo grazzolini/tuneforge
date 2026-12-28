@@ -500,11 +500,11 @@ pub(crate) fn android_error(code: &str) -> String {
         return "CHORDS_CANCELLED".to_string();
     }
     let detail = if code == "CREMA_MODEL_STORAGE_INSUFFICIENT" {
-        "Not enough free space to install Advanced Chords. Free 4.3 MB, then retry."
+        "Not enough free space to install Advanced Chords. Free up space on your device and retry."
     } else if code.contains("INTEGRITY") || code.contains("SIZE_INVALID") {
         "The Advanced Chords model files failed verification. Retry to repair them."
     } else if code.contains("DOWNLOAD") {
-        "Advanced Chords needs a one-time 2.1 MB download. Check your connection and retry; after installation, it works offline."
+        "Advanced Chords needs a one-time model download. Check your connection and retry. Once installed, it works offline."
     } else if code.contains("STORAGE") || code.contains("STAGING") || code.contains("REPLACE") {
         "Device storage is unavailable for Advanced Chords. Retry after checking available storage."
     } else if code.contains("SHAPE") || code.contains("STATE") {
@@ -561,6 +561,17 @@ mod tests {
         }
         labels.sort();
         labels
+    }
+    #[test]
+    fn model_errors_explain_how_to_retry() {
+        assert_eq!(
+            android_error("CREMA_MODEL_STORAGE_INSUFFICIENT"),
+            "ADVANCED_CHORD_BACKEND_FAILED: Not enough free space to install Advanced Chords. Free up space on your device and retry."
+        );
+        assert_eq!(
+            android_error("CREMA_MODEL_DOWNLOAD_FAILED"),
+            "ADVANCED_CHORD_BACKEND_FAILED: Advanced Chords needs a one-time model download. Check your connection and retry. Once installed, it works offline."
+        );
     }
     #[test]
     fn runtime_error_never_exposes_runtime_detail() {

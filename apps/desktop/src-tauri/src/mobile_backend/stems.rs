@@ -19,7 +19,7 @@ fn stem_artifact_type(source: &str) -> &'static str {
     }
 }
 
-const MODEL: &str = "htdemucs_6s";
+pub(super) const MODEL: &str = "htdemucs_6s";
 const CANCELLED: &str = "STEMS_CANCELLED";
 
 #[derive(Deserialize, Serialize, Clone, Debug)]
@@ -674,15 +674,7 @@ pub fn mobile_submit_stems(
     }
 
     payload["stem_model"] = json!(MODEL);
-    payload["device"] = json!("cpu");
-    payload["threads"] = json!(4);
-    payload["interop_threads"] = json!(1);
-    payload["blas_threads"] = json!(1);
-    payload["blas_parallel"] = json!(1);
-    payload["runtime_variant"] = json!("cpu-t4-b1-openblas-pthread");
-    payload.as_object_mut().unwrap().remove("openblas_sha256");
-    payload["source_sha256"] = json!(source_hash);
-    payload["prior_stems"] = json!(prior);
+    set_stem_runtime_payload(&mut payload, &source_hash, &prior);
     let (job, directory) = register_stem_job(&connection, &root, &project_id, &source.id, payload, &format)?;
     let id = job.id.clone();
     super::audio::enqueue_processing(root.clone(), id.clone(), move || {
@@ -700,8 +692,38 @@ pub fn mobile_submit_stems(
     Ok(JobResponse { job })
 }
 
+pub(super) fn set_stem_runtime_payload(payload: &mut Value, source_hash: &str, prior: &str) {
+    payload["device"] = json!("cpu");
+    payload["threads"] = json!(4);
+    payload["interop_threads"] = json!(1);
+    payload["blas_threads"] = json!(1);
+    payload["blas_parallel"] = json!(1);
+    payload["runtime_variant"] = json!("cpu-t4-b1-openblas-pthread");
+    payload.as_object_mut().unwrap().remove("openblas_sha256");
+    payload["source_sha256"] = json!(source_hash);
+    payload["prior_stems"] = json!(prior);
+}
+
 pub(super) fn register_stem_job(
     connection: &Connection,
+    root: &Path,
+    project_id: &str,
+    source_id: &str,
+    payload: Value,
+    format: &str,
+) -> Result<(JobSchema, PathBuf), String> {
+    let _guard = project_storage_mutation_guard();
+    let transaction =
+        rusqlite::Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)
+            .map_err(|error| error.to_string())?;
+    require_sync_editable_project(&transaction, project_id)?;
+    let registered = stage_stem_job(&transaction, root, project_id, source_id, payload, format)?;
+    transaction.commit().map_err(|error| error.to_string())?;
+    Ok(registered)
+}
+
+pub(super) fn stage_stem_job(
+    transaction: &Connection,
     root: &Path,
     project_id: &str,
     source_id: &str,
@@ -709,12 +731,7 @@ pub(super) fn register_stem_job(
     format: &str,
 ) -> Result<(JobSchema, PathBuf), String> {
     let project_root = project_root_path(root, project_id)?;
-    let _guard = project_storage_mutation_guard();
-    let transaction =
-        rusqlite::Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)
-            .map_err(|error| error.to_string())?;
-    require_sync_editable_project(&transaction, project_id)?;
-    let job = create_pending_processing_job(&transaction, project_id, "stems", Some(source_id.to_owned()))?;
+    let job = create_pending_processing_job(transaction, project_id, "stems", Some(source_id.to_owned()))?;
     let directory = project_root.join("stems").join(format!(".{}", job.id));
     let paths = staging_paths(&directory, format);
     for path in &paths {
@@ -727,7 +744,6 @@ pub(super) fn register_stem_job(
             params![payload.to_string(), job.id],
         )
         .map_err(|error| error.to_string())?;
-    transaction.commit().map_err(|error| error.to_string())?;
     Ok((job, directory))
 }
 
@@ -762,7 +778,7 @@ fn staging_paths(directory: &Path, format: &str) -> Vec<PathBuf> {
 
 #[cfg(target_os = "android")]
 #[allow(clippy::too_many_arguments)]
-fn run_stem_job(
+pub(super) fn run_stem_job(
     root: PathBuf,
     project_id: String,
     job_id: String,
@@ -947,7 +963,7 @@ where
 
 #[cfg(target_os = "android")]
 pub(super) fn runtime_available() -> bool {
-    matches!(runtime_status().as_str(), "ready" | "download-required")
+    runtime_status() == "supported"
 }
 
 #[cfg(target_os = "android")]

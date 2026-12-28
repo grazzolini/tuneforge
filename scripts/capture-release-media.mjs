@@ -2399,8 +2399,8 @@ async function readyMobileExport({ page, timeoutMs }) {
   if (await fileDestination.getAttribute("aria-pressed") !== "true") {
     throw new Error("Android Export fixture must keep File selected.");
   }
-  if (!await page.getByRole("button", { name: "Folder" }).isDisabled() ||
-      !await page.getByRole("button", { name: "ZIP" }).isDisabled()) {
+  if (await page.getByRole("button", { name: /^(Folder|ZIP|Choose destination)$/ }).count() ||
+      await page.getByRole("group", { name: "Quick selections" }).count()) {
     throw new Error("Android Export fixture must preserve the one-file destination boundary.");
   }
   const exportButton = page.getByRole("button", { name: "Export Practice Mix 1" });

@@ -2,6 +2,8 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { LyricsResponse } from "./lib/api";
+import { processingSupport } from "./lib/capabilities";
+import { DEFAULT_ANALYSIS_PREFERENCES } from "./lib/preferences";
 import { resolveBeatBackendActionSelection } from "./features/projects/hooks/useBeatBackendActionSelection";
 import {
   resetAppTestHarness,
@@ -23,6 +25,7 @@ import {
   mockDeleteProject,
   mockCreateExport,
   mockGetLyrics,
+  mockListBeatBackends,
   mockListSections,
   mockUpdateLyrics,
   mockUpdateProject,
@@ -41,12 +44,25 @@ describe("Desktop app project analysis mix", () => {
   beforeEach(resetAppTestHarness);
 
   it("forces Built-in only when Beat This was intentionally excluded from the package", () => {
-    expect(
-      resolveBeatBackendActionSelection("beat-this", {
-        androidRuntime: false,
-        beatThisIncluded: false,
-      }),
-    ).toEqual({ beat_backend: "built-in" });
+    const saved = { ...DEFAULT_ANALYSIS_PREFERENCES, defaultBeatAnalysisBackend: "beat-this" as const };
+    const beats = {
+      recommended_backend: "built-in",
+      backends: ["built-in", "beat-this"].map((id) => ({
+        id, label: id, description: id, experimental: false, desktopOnly: false,
+        availability: id === "built-in" ? "available" : "unavailable", available: id === "built-in",
+      })),
+    };
+    for (const beatThisIncluded of [false, true]) {
+      const { beat_backend } = resolveBeatBackendActionSelection(saved.defaultBeatAnalysisBackend, {
+        androidRuntime: false, beatThisIncluded, beatBackendResolved: true,
+      });
+      expect(beat_backend).toBe(beatThisIncluded ? "beat-this" : "built-in");
+      const selected = { ...saved, defaultBeatAnalysisBackend: beat_backend ?? saved.defaultBeatAnalysisBackend };
+      expect(processingSupport({ beats }, selected).analyze).toBe(!beatThisIncluded);
+    }
+    expect(resolveBeatBackendActionSelection("beat-this", {
+      androidRuntime: false, beatThisIncluded: false, beatBackendResolved: false,
+    })).toEqual({ beat_backend: "built-in" });
   });
 
   it.each(["built-in", "beat-this"] as const)(
@@ -55,6 +71,7 @@ describe("Desktop app project analysis mix", () => {
       expect(resolveBeatBackendActionSelection(backend, {
         androidRuntime: true,
         beatThisIncluded: false,
+        beatBackendResolved: true,
       })).toEqual({ beat_backend: backend });
     },
   );
@@ -364,6 +381,21 @@ describe("Desktop app project analysis mix", () => {
     expect(mockAnalyzeProject).toHaveBeenCalledWith("proj_123", { beat_backend: "beat-this" });
   });
 
+  it.each([
+    ["pending", undefined], ["failed", undefined], ["pending", "built-in"],
+  ] as const)("analyzes with a %s beat catalog and saved choice %s", async (status, saved) => {
+    const user = userEvent.setup();
+    if (saved) window.localStorage.setItem("tuneforge.ui-preferences", JSON.stringify({ defaultBeatAnalysisBackend: saved }));
+    if (status === "pending") mockListBeatBackends.mockReturnValueOnce(new Promise(() => {}));
+    else mockListBeatBackends.mockRejectedValueOnce(new Error("Catalog unavailable"));
+    renderApp(["/projects/proj_123"]);
+    await screen.findByRole("heading", { name: "Demo Song" });
+    await openStudioPanel(user);
+    await user.click(screen.getByRole("button", { name: "Analyze Track" }));
+    await waitFor(() => expect(mockAnalyzeProject).toHaveBeenCalledTimes(1));
+    expect(mockAnalyzeProject.mock.calls[0]).toStrictEqual(["proj_123", saved ? { beat_backend: saved } : {}]);
+  });
+
   it("uses the selected default beat backend when analyzing track", async () => {
     const user = userEvent.setup();
     setProjectAnalysis("proj_123", null);
@@ -381,7 +413,7 @@ describe("Desktop app project analysis mix", () => {
     expect(mockAnalyzeProject).toHaveBeenCalledWith("proj_123", { beat_backend: "beat-this" });
   });
 
-  it("submits saved Beat This when a normal install reports it unavailable", async () => {
+  it("keeps an unavailable saved beat choice without submitting it", async () => {
     const user = userEvent.setup();
     setProjectAnalysis("proj_123", null);
     window.localStorage.setItem(
@@ -399,7 +431,8 @@ describe("Desktop app project analysis mix", () => {
     await openStudioPanel(user);
     await user.click(screen.getByRole("button", { name: "Analyze Track" }));
 
-    expect(mockAnalyzeProject).toHaveBeenCalledWith("proj_123", { beat_backend: "beat-this" });
+    expect(screen.getByRole("button", { name: "Analyze Track" })).toBeDisabled();
+    expect(mockAnalyzeProject).not.toHaveBeenCalled();
   });
 
   it("keeps Android analysis explicitly on Built-in", async () => {
@@ -629,16 +662,11 @@ describe("Desktop app project analysis mix", () => {
     await user.click(screen.getByRole("button", { name: "Refresh Chords" }));
     await user.click(screen.getByRole("button", { name: "Generate Stems" }));
 
-    expect(mockCreateChords).toHaveBeenCalledWith("proj_123", {
-      backend: "crema-advanced",
-      force: true,
-      overwrite_user_edits: false,
-    });
+    expect(screen.getByRole("button", { name: "Refresh Chords" })).toBeDisabled();
+    expect(mockCreateChords).not.toHaveBeenCalled();
     expect(mockCreateStems).toHaveBeenCalledWith(
       "proj_123",
-      expect.objectContaining({
-        chord_backend: "crema-advanced",
-      }),
+      expect.objectContaining({ chord_backend: "crema-advanced" }),
     );
   });
 
@@ -915,6 +943,43 @@ describe("Desktop app project analysis mix", () => {
     const fastWord = await within(leadSheet).findByText("fast");
     expect(fastWord).toHaveClass("lyrics-word");
     expect(getByAriaKeyLabel(leadSheet, "F#")).toBeInTheDocument();
+  });
+
+  it.each([
+    { mode: "Lyrics", bodyRange: 0 },
+    { mode: "Both", bodyRange: 0 },
+    { mode: "Both", bodyRange: 80 },
+  ])("follows the active row in the $mode sheet with $bodyRange px of outer scroll range", async ({
+    mode, bodyRange,
+  }) => {
+    const user = userEvent.setup();
+    renderApp(["/projects/proj_123"]);
+    await screen.findByRole("heading", { name: "Demo Song" });
+    markAudioReady(findAudioByArtifactId("art_source"));
+    await openPlaybackWorkspace(user);
+    if (mode === "Lyrics") await switchToLyricsOnly(user);
+
+    const sheet = screen.getByRole("group", {
+      name: mode === "Lyrics" ? "Lyrics transcript" : "Lyrics and chords lead sheet",
+    });
+    const body = sheet.closest<HTMLElement>(".playback-practice-body") as HTMLElement;
+    body.style.overflowY = "auto";
+    sheet.style.overflowY = "auto";
+    const bodyScroll = vi.fn();
+    Object.defineProperties(body, {
+      clientHeight: { value: 100 },
+      scrollHeight: { value: 100 + bodyRange },
+      scrollTo: { value: bodyScroll },
+    });
+    const sheetScroll = installScrollMock(sheet);
+    sheet.scrollTop = 0;
+    const row = within(sheet).getByRole("button", { name: /0:08/i });
+    vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 250, 100, 20));
+
+    await user.click(row);
+    await user.click(screen.getByRole("button", { name: "Play playback" }));
+    await waitFor(() => expect(sheetScroll).toHaveBeenCalledWith({ behavior: "smooth", top: 210 }));
+    expect(bodyScroll).not.toHaveBeenCalled();
   });
 
   it("hard follows lyrics during playback after manual scroll", async () => {

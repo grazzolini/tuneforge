@@ -1,4 +1,6 @@
-import { useEffect, useId } from "react";
+import { useEffect, useId, useMemo } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { api, getRuntimePlatform } from "./lib/api";
 import { Activity, Library, Music2, Settings, Wrench } from "lucide-react";
 import { Link, NavLink, Route, Routes, matchPath, useLocation } from "react-router-dom";
 import { ActivityView } from "./features/activity/ActivityView";
@@ -301,9 +303,23 @@ function AppChrome() {
 }
 
 export default function App() {
+  const { data: mobile } = useQuery({
+    queryKey: ["runtime", "mobile-capabilities"], queryFn: api.getMobileCapabilities, staleTime: Infinity,
+  });
+  const desktop = getRuntimePlatform() == null && mobile == null;
+  const { data: beats } = useQuery({
+    queryKey: ["beat-backends"], queryFn: api.listBeatBackends, enabled: desktop, staleTime: Infinity,
+  });
+  const { data: chords } = useQuery({
+    queryKey: ["chord-backends"], queryFn: api.listChordBackends, enabled: desktop, staleTime: Infinity,
+  });
+  const { data: stems } = useQuery({
+    queryKey: ["stem-models"], queryFn: api.listStemModels, enabled: desktop, staleTime: Infinity,
+  });
+  const reports = useMemo(() => ({ mobile, beats, chords, stems }), [mobile, beats, chords, stems]);
   return (
     <JobLifecycleProvider><ThemeProvider>
-      <PreferencesProvider>
+      <PreferencesProvider reports={reports}>
         <AudioOutputProvider>
           <PlaybackProvider>
             <MetronomeProvider>

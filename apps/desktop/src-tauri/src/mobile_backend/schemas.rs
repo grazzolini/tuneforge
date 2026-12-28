@@ -6,6 +6,8 @@ pub struct MobileCapabilities {
     is_emulator: bool,
     gpu_backend: Option<&'static str>,
     analysis_available: bool,
+    recommended_beat_backend: Option<&'static str>,
+    recommended_chord_backend: Option<&'static str>,
     beat_this_available: bool,
     beat_this_model_status: String,
     basic_chords_available: bool,
@@ -215,6 +217,11 @@ pub struct LyricsResponse {
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub struct ProjectImportRequest {
     source_path: String,
+    #[serde(default = "default_true")]
+    auto_process: bool,
+    beat_backend: Option<String>,
+    chord_backend: Option<String>,
+    stem_model: Option<String>,
     #[serde(default = "default_true", rename = "copy_into_project")]
     _copy_into_project: bool,
     display_name: Option<String>,

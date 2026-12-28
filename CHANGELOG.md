@@ -7,6 +7,10 @@ download, installation, verification, signature, and publication instructions.
 
 ### Changed
 
+- Automatically process new tracks on desktop and Android, with a switch in Settings. Android
+  prepares models on first use and starts lyrics transcription with one tap.
+- Use the same practice controls in a wide side panel or a narrow drawer. Export shows only
+  supported destinations and keeps the selected mix for chord context.
 - Generate guitar voicings faster when opening the Chord Dictionary, with the same rankings and saved choices.
 - Keep downloaded models in each TuneForge profile. Verified models work offline after
   installation. Updating may require a fresh download while the older cache remains on disk.

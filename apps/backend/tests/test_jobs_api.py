@@ -762,6 +762,8 @@ def test_bulk_analyze_jobs_store_requested_beat_backend(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr("app.services.beat_backends.windows_cpu_only", lambda: False)
+    monkeypatch.setattr("app.services.beat_backends.beat_this_dependency_status", lambda: (True, None))
     _capture_enqueued_jobs(client, monkeypatch)
     with SessionLocal() as session:
         _add_project(session, "project_a")
@@ -782,6 +784,32 @@ def test_bulk_analyze_jobs_store_requested_beat_backend(
 
     assert {job.payload_json["beat_backend"] for job in jobs} == {"beat-this"}
     assert {job.payload_json["beat_input"] for job in jobs} == {"source"}
+
+
+@pytest.mark.parametrize("bulk", [False, True], ids=["manual", "bulk"])
+def test_unavailable_beat_backend_rejects_explicit_requests_and_defaults_omitted_ones(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, bulk: bool,
+) -> None:
+    monkeypatch.setattr("app.services.beat_backends.windows_cpu_only", lambda: False)
+    monkeypatch.setattr("app.services.beat_backends.beat_this_dependency_status", lambda: (False, "Missing Beat This"))
+    enqueued = _capture_enqueued_jobs(client, monkeypatch)
+    with SessionLocal() as session:
+        _add_project(session, "project_a")
+        session.commit()
+
+    endpoint = "/api/v1/jobs/bulk" if bulk else "/api/v1/projects/project_a/analyze"
+    payload = {"job_type": "analyze"} if bulk else {}
+    rejected = client.post(endpoint, json={**payload, "beat_backend": "beat-this"})
+    assert rejected.status_code == 409
+    assert rejected.json()["error"]["code"] == "BEAT_BACKEND_UNAVAILABLE"
+    assert enqueued == []
+    with SessionLocal() as session:
+        assert list(session.scalars(select(Job))) == []
+
+    accepted = client.post(endpoint, json=payload)
+    assert accepted.status_code == 200
+    assert len(enqueued) == 1
+    assert client.get(f"/api/v1/jobs/{enqueued[0]}").json()["job"]["beat_backend"] == "built-in"
 
 
 @pytest.mark.parametrize(

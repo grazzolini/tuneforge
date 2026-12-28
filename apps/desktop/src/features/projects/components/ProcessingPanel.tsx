@@ -27,17 +27,16 @@ export function ProcessingPanel() {
     isAnalysisRunning,
     isChordRunning,
     isLyricsRunning,
-    isMobileRuntime,
+    actions,
+    sectionsUnavailableReason,
     isStemRunning,
     lyricsLanguageMetadata,
     lyricsLanguageOptions,
     lyricsCancelMutation,
     lyricsJob,
     lyricsMutation,
-    mobileCapabilities,
     mobileModelsChecking,
     mobileModelsError,
-    mobileModelsReady,
     retryMobileModels,
     mobileGenerationMessage,
     mobileBeatAnalysisMessage,
@@ -70,7 +69,7 @@ export function ProcessingPanel() {
   const analyzeDisabled = projectEditLocked || analyzeMutation.isPending || isAnalysisRunning || !canAnalyze;
   const noLyricsSelected = selectedLyricsLanguageOverride === "none";
   const lyricsDisabled =
-    !mobileModelsReady || projectEditLocked ||
+    projectEditLocked ||
     lyricsMutation.isPending ||
     isLyricsRunning ||
     (!canGenerateLyrics && !noLyricsSelected);
@@ -93,35 +92,11 @@ export function ProcessingPanel() {
     ? "Advanced Beat Analysis is unavailable on this device. Choose Built-in Beat Analysis in Settings."
     : editLockTitle;
   const selectedLyricsLanguageValue = selectedLyricsLanguageOverride ?? "auto";
-  const lyricsSetupStopped =
-    mobileCapabilities?.whisperModelStatus !== "ready" &&
-    lyricsJob != null &&
-    ["cancelled", "failed"].includes(lyricsJob.status) &&
-    ["downloading", "repairing", "verifying", "interrupted"].includes(lyricsJob.stage ?? "");
-  const lyricsActionLabel =
-    lyricsMutation.isPending || isLyricsRunning
-      ? noLyricsSelected
-        ? "Clearing..."
-        : "Generating..."
-      : noLyricsSelected
-        ? hasLyricsTranscript
-          ? "Clear Lyrics"
-          : "Mark Instrumental"
-        : lyricsSetupStopped
-          ? hasLyricsTranscript
-            ? "Retry Download & Refresh Lyrics"
-            : "Retry Download & Generate Lyrics"
-        : mobileCapabilities?.whisperModelStatus === "download-required"
-          ? hasLyricsTranscript
-            ? "Download & Refresh Lyrics"
-            : "Download & Generate Lyrics"
-          : mobileCapabilities?.whisperModelStatus === "corrupt"
-            ? hasLyricsTranscript
-              ? "Repair & Refresh Lyrics"
-              : "Repair & Generate Lyrics"
-            : hasLyricsTranscript
-              ? "Refresh Lyrics"
-              : "Generate Lyrics";
+  const lyricsActionLabel = lyricsMutation.isPending || isLyricsRunning
+    ? noLyricsSelected ? "Clearing..." : "Generating..."
+    : noLyricsSelected
+      ? hasLyricsTranscript ? "Clear Lyrics" : "Mark Instrumental"
+      : hasLyricsTranscript ? "Refresh Lyrics" : "Generate Lyrics";
 
   function handleLyricsLanguageChange(event: ChangeEvent<HTMLSelectElement>) {
     const nextValue = event.target.value;
@@ -144,16 +119,7 @@ export function ProcessingPanel() {
 
       {mobileModelsChecking ? <p role="status" aria-live="polite" className="subpanel__copy">Checking models…</p> : null}
       {mobileModelsError ? <div role="alert" className="inline-error">Could not check models. <button className="button button--small" onClick={() => void retryMobileModels()} type="button">Retry</button></div> : null}
-      {isMobileRuntime && mobileGenerationMessage ? (
-        <p
-          aria-live="polite"
-          className={mobileCapabilities?.whisperModelStatus === "ready" ? "subpanel__copy" : "inline-error"}
-        >
-          {mobileGenerationMessage}
-        </p>
-      ) : null}
-
-      {isMobileRuntime && mobileBeatAnalysisMessage ? (
+      {mobileBeatAnalysisMessage ? (
         <p
           aria-live="polite"
           className={mobileAdvancedAnalysisUnavailable ? "inline-error" : "subpanel__copy"}
@@ -186,7 +152,7 @@ export function ProcessingPanel() {
                 ? "Refresh Chords"
                 : "Generate Chords"}
           </button>
-          {isMobileRuntime && mobileChordBackendMessage ? (
+          {mobileChordBackendMessage ? (
             <p className={mobileAdvancedChordsUnavailable ? "inline-error" : "subpanel__copy"}>
               {mobileChordBackendMessage}
             </p>
@@ -201,6 +167,7 @@ export function ProcessingPanel() {
         <div className="processing-panel__lyrics-actions" role="group" aria-label="Lyrics generation">
           <button
             className="button button--small"
+            aria-describedby={mobileGenerationMessage && !noLyricsSelected ? "lyrics-model-hint" : undefined}
             disabled={lyricsDisabled}
             onClick={() => void handleLyricsAction()}
             title={editLockTitle}
@@ -223,6 +190,11 @@ export function ProcessingPanel() {
               ))}
             </select>
           </label>
+          {mobileGenerationMessage && !noLyricsSelected ? (
+            <p id="lyrics-model-hint" className={canGenerateLyrics ? "subpanel__copy" : "inline-error"} aria-live="polite">
+              {mobileGenerationMessage}
+            </p>
+          ) : null}
           {lyricsLanguageMetadata ? (
             <span className="processing-panel__lyrics-meta">{lyricsLanguageMetadata}</span>
           ) : null}
@@ -259,13 +231,14 @@ export function ProcessingPanel() {
               ? "Rebuild Stems"
               : "Generate Stems"}
         </button>
-        {!isMobileRuntime ? (
+        {actions.sections ? (
           <div role="group" aria-label="Section detection">
+            {sectionsUnavailableReason ? <p className="subpanel__copy">{sectionsUnavailableReason}</p> : null}
             <button
               className="button button--small"
               disabled={!canDetectSections || sectionsMutation.isPending || isSectionsRunning}
               onClick={() => void handleSectionsAction()}
-              title={editLockTitle ?? (!canDetectSections ? "Generate a complete six-stem set for the source track first." : undefined)}
+              title={editLockTitle ?? sectionsUnavailableReason ?? (!canDetectSections ? "Generate a complete six-stem set for the source track first." : undefined)}
               type="button"
             >
               {sectionsMutation.isPending || isSectionsRunning ? "Detecting Sections..." : sectionActionLabel}
@@ -283,7 +256,7 @@ export function ProcessingPanel() {
             ) : null}
           </div>
         ) : null}
-        {!isMobileRuntime ? (
+        {actions.refineStems ? (
           <div className="processing-panel__refinement-actions" role="group" aria-label="Vocal refinement">
             <button className="button button--small" disabled={vocalsDisabled}
               onClick={() => void handleRefineVocalsAction()}
@@ -309,7 +282,7 @@ export function ProcessingPanel() {
             ) : null}
           </div>
         ) : null}
-        {!isMobileRuntime ? (
+        {actions.refineStems ? (
           <div className="processing-panel__refinement-actions" role="group" aria-label="Drum refinement">
             <button
               className="button button--small"

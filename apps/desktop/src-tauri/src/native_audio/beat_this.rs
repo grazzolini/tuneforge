@@ -423,11 +423,11 @@ fn android_runtime_error(code: &str) -> String {
     let detail = if code == "BEAT_THIS_CANCELLED" {
         return "ANALYSIS_CANCELLED".to_string();
     } else if code == "BEAT_THIS_MODEL_STORAGE_INSUFFICIENT" {
-        "Not enough free space to install Advanced Beat Analysis. Free 9.4 MB, then retry."
+        "Not enough free space to install Advanced Beat Analysis. Free up space on your device and retry."
     } else if matches!(code, "BEAT_THIS_MODEL_INTEGRITY_FAILED" | "BEAT_THIS_MODEL_SIZE_INVALID") {
         "The Advanced Beat Analysis model failed verification. Retry to repair the model."
     } else if code.starts_with("BEAT_THIS_MODEL_DOWNLOAD") {
-        "Advanced Beat Analysis needs a one-time model download. Check your connection and retry; after installation, it works offline."
+        "Advanced Beat Analysis needs a one-time model download. Check your connection and retry. Once installed, it works offline."
     } else if matches!(code,
         "BEAT_THIS_MODEL_STORAGE_UNAVAILABLE" | "BEAT_THIS_MODEL_STAGING_UNAVAILABLE" |
         "BEAT_THIS_MODEL_REPLACE_FAILED") {
@@ -498,6 +498,14 @@ mod tests {
     #[test]
     fn android_runtime_codes_map_to_actionable_safe_messages() {
         assert_eq!(android_runtime_error("BEAT_THIS_CANCELLED"), "ANALYSIS_CANCELLED");
+        assert_eq!(
+            android_runtime_error("BEAT_THIS_MODEL_STORAGE_INSUFFICIENT"),
+            "ADVANCED_BEAT_BACKEND_FAILED: Not enough free space to install Advanced Beat Analysis. Free up space on your device and retry."
+        );
+        assert_eq!(
+            android_runtime_error("BEAT_THIS_MODEL_DOWNLOAD_FAILED"),
+            "ADVANCED_BEAT_BACKEND_FAILED: Advanced Beat Analysis needs a one-time model download. Check your connection and retry. Once installed, it works offline."
+        );
         let integrity = android_runtime_error("BEAT_THIS_MODEL_INTEGRITY_FAILED");
         assert!(integrity.contains("failed verification"));
         let unknown = android_runtime_error("/private/path JNI JavaException");

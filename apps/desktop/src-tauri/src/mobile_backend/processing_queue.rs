@@ -42,14 +42,21 @@ impl ProcessingQueue {
     }
 
     pub(super) fn submit(self: &Arc<Self>, task: Task) -> Result<(), String> {
+        self.submit_all(vec![task])
+    }
+
+    pub(super) fn submit_all(self: &Arc<Self>, tasks: Vec<Task>) -> Result<(), String> {
+        if tasks.is_empty() {
+            return Ok(());
+        }
         let mut state = self.state.lock().unwrap();
         if state.running && state.failed {
-            (task.fail)();
+            for task in tasks { (task.fail)(); }
             return Err("Android processing stopped. Wait for cleanup, then retry.".into());
         }
         if !state.running {
             if let Err(error) = self.protection.start() {
-                (task.fail)();
+                for task in tasks { (task.fail)(); }
                 self.protection.stop();
                 return Err(error);
             }
@@ -57,13 +64,13 @@ impl ProcessingQueue {
             state.running = true;
             state.generation += 1;
             let generation = state.generation;
-            state.waiting.push_back(task);
+            state.waiting.extend(tasks);
             let queue = self.clone();
             std::thread::spawn(move || queue.drain());
             let queue = self.clone();
             std::thread::spawn(move || queue.watch(generation));
         } else {
-            state.waiting.push_back(task);
+            state.waiting.extend(tasks);
         }
         Ok(())
     }
@@ -134,10 +141,24 @@ pub(super) fn enqueue(
     job_id: String,
     run: impl FnOnce() + Send + 'static,
 ) -> Result<(), String> {
+    queue().submit(processing_task(root, job_id, run))
+}
+
+#[cfg(target_os = "android")]
+pub(super) fn queue() -> &'static Arc<ProcessingQueue> {
     use std::sync::LazyLock;
     static QUEUE: LazyLock<Arc<ProcessingQueue>> = LazyLock::new(|| {
         ProcessingQueue::new(Arc::new(crate::processing_service::AndroidProtection))
     });
+    &QUEUE
+}
+
+#[cfg(target_os = "android")]
+pub(super) fn processing_task(
+    root: PathBuf,
+    job_id: String,
+    run: impl FnOnce() + Send + 'static,
+) -> Task {
     let failure_root = root.clone();
     let failure_id = job_id.clone();
     let fail: Action = Arc::new(move || {
@@ -158,7 +179,7 @@ pub(super) fn enqueue(
         crate::native_audio::crema::cancel_android_model(&cancel_id);
         crate::native_audio::beat_this::cancel_android_model(&cancel_id);
     });
-    QUEUE.submit(Task {
+    Task {
         run: Box::new(move || {
             let _cancellation = super::audio::AudioJobCancellation::begin(&job_id);
             let connection = match db_at_root(&root) {
@@ -183,7 +204,7 @@ pub(super) fn enqueue(
         }),
         cancel,
         fail,
-    })
+    }
 }
 
 #[cfg(test)]
@@ -257,10 +278,13 @@ mod tests {
         }
     }
     #[test]
-    fn start_failure_fails_admission_without_running_or_acquiring_cpu() {
-        struct Rejected;
+    fn one_rejected_foreground_start_fails_every_import_job_without_work_or_cpu() {
+        struct Rejected {
+            started: AtomicBool,
+        }
         impl Protection for Rejected {
             fn start(&self) -> Result<(), String> {
+                assert!(!self.started.swap(true, Ordering::SeqCst), "repeated foreground start");
                 Err("synthetic foreground failure".into())
             }
             fn active(&self, _: bool) -> Result<(), String> {
@@ -271,18 +295,24 @@ mod tests {
             }
             fn stop(&self) {}
         }
-        let queue = ProcessingQueue::new(Arc::new(Rejected));
-        let (failed, failure) = mpsc::channel();
-        assert!(queue
-            .submit(Task {
-                run: Box::new(|| panic!("work after rejected start")),
+        let queue = ProcessingQueue::new(Arc::new(Rejected { started: AtomicBool::new(false) }));
+        let import_jobs = ["analysis", "chords", "stems", "lyrics"];
+        let (failed, failures) = mpsc::channel();
+        let batch = import_jobs.into_iter().map(|job| {
+            let failed = failed.clone();
+            Task {
+                run: Box::new(move || panic!("{job} ran after rejected start")),
                 cancel: Arc::new(|| {}),
-                fail: Arc::new(move || {
-                    failed.send(()).unwrap();
-                })
-            })
-            .is_err());
-        failure.recv_timeout(Duration::from_secs(2)).unwrap();
+                fail: Arc::new(move || failed.send(job).unwrap()),
+            }
+        }).collect();
+        assert_eq!(queue.submit_all(batch).unwrap_err(), "synthetic foreground failure");
+        let mut remaining = std::collections::HashSet::from(import_jobs);
+        for _ in import_jobs {
+            let job = failures.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert!(remaining.remove(job), "unexpected or repeated failure for {job}");
+        }
+        assert!(failures.try_recv().is_err());
     }
 
     #[test]

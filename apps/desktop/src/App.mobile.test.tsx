@@ -6,10 +6,14 @@ import { markPlaybackStarting } from "./lib/playbackDiagnostics";
 import { updateBrowserWakeLockStatus } from "./lib/powerInhibition";
 import {
   findAudioByArtifactId,
+  installMatchMediaMock,
   getMockMediaDevices,
   emitMockNativePlaybackPosition,
   markAudioReady,
   mockCancelJob,
+  mockOpen,
+  mockImportProject,
+  mockCreateLyrics,
   mockCreateStems,
   mockConfirm,
   mockGetChords,
@@ -164,7 +168,10 @@ function setTempoAnalysis(tempoBpm = 120) {
 }
 
 describe("Desktop app mobile capability gates", () => {
-  beforeEach(resetAppTestHarness);
+  beforeEach(() => {
+    resetAppTestHarness();
+    installMatchMediaMock(true);
+  });
   afterEach(() => {
     vi.restoreAllMocks();
     delete (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
@@ -187,20 +194,38 @@ describe("Desktop app mobile capability gates", () => {
     expect(screen.queryByRole("button", { name: /Refine Drums/ })).not.toBeInTheDocument();
     await userEvent.setup().click(screen.getAllByRole("link", { name: "Library" })[0]);
     expect(await screen.findByRole("heading", { name: "Practice Projects" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Import Track(s)" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Import Track(s)" })).toBeEnabled();
   });
 
-  it("retries failed Android model checks without blocking the library", async () => {
+  it.each(["checked", "pending", "failed"])("imports a song with %s Android model checks", async (state) => {
     mockGetRuntimePlatform.mockReturnValue("android");
-    mockGetMobileCapabilities.mockRejectedValueOnce(new Error("synthetic verification failure"));
+    if (state === "checked") enableAndroidRuntime();
+    else if (state === "pending") mockGetMobileCapabilities.mockReturnValue(new Promise(() => {}));
+    else mockGetMobileCapabilities.mockRejectedValue(new Error("synthetic verification failure"));
+    mockOpen.mockResolvedValue("content://picker/song.wav");
     renderApp(["/"]);
-    expect(await screen.findByRole("heading", { name: "Practice Projects" })).toBeInTheDocument();
-    expect(await screen.findByText("Could not check models.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Import Track(s)" })).toBeDisabled();
+    const warning = await screen.findByText("Automatic processing may download large models on first use.");
+    expect(warning).toBeVisible();
+    const trigger = await screen.findByRole("button", { name: "Import Track(s)" });
+    expect(trigger).toHaveAccessibleDescription(warning.textContent!);
+    await userEvent.setup().click(trigger);
+    await waitFor(() => expect(mockImportProject).toHaveBeenCalledWith(expect.objectContaining({
+      auto_process: true, beat_backend: "beat-this", chord_backend: "crema-advanced",
+    })));
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("tab", { name: "Playback" }));
+    await user.click(await screen.findByRole("button", { name: "Play playback" }));
+    expect(await screen.findByRole("button", { name: "Pause playback" })).toBeEnabled();
+  });
+
+  it("omits the Library download warning when automatic processing is off on Android", async () => {
+    mockGetRuntimePlatform.mockReturnValue("android");
     enableAndroidRuntime();
-    await userEvent.setup().click(screen.getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Import Track(s)" })).toBeEnabled());
-    expect(screen.queryByText("Could not check models.")).not.toBeInTheDocument();
+    window.localStorage.setItem("tuneforge.ui-preferences", JSON.stringify({ autoProcessImports: false }));
+    renderApp(["/"]);
+    const trigger = await screen.findByRole("button", { name: "Import Track(s)" });
+    expect(trigger).not.toHaveAttribute("aria-describedby");
+    expect(screen.queryByText(/Automatic processing may download/)).not.toBeInTheDocument();
   });
 
   it("keeps the iOS library sync-directed", async () => {
@@ -552,28 +577,29 @@ describe("Desktop app mobile capability gates", () => {
     expect(await screen.findByText(
       "Advanced Beat Analysis is unavailable on this device. Choose Built-in Beat Analysis in Settings.",
     )).toBeInTheDocument();
-    expect(await screen.findByRole("button", { name: "Refresh Chords" })).toBeDisabled();
-    expect(await screen.findByText(
-      "Advanced Chords — Crema is unavailable on this device/build — choose Built-in Chords.",
-    )).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Refresh Chords" })).toBeEnabled();
+    expect(await screen.findByText("Built-in Chords · Ready on this device.")).toBeInTheDocument();
     expect(await screen.findByRole("button", { name: "Refresh Lyrics" })).toBeDisabled();
     expect(await screen.findByRole("button", { name: "Generate Stems" })).toBeDisabled();
   });
 
   it.each([
-    ["ready", "Advanced Chords — Crema · Verified and ready offline."],
-    ["download-required", "Advanced Chords — Crema · Installs and verifies on first use (2.1 MB download unless bundled)."],
-    ["corrupt", "Advanced Chords — Crema · Repair and verification run on next use."],
-  ] as const)("keeps Crema generation enabled when model status is %s", async (cremaModelStatus, message) => {
+    ["unchecked", "May download on first use."],
+    ["ready", "Verified and ready offline."],
+    ["download-required", "Download required. Installs and verifies on first use for offline access."],
+    ["corrupt", "Repair and verification run on next use."],
+  ] as const)("keeps advanced analysis and Crema enabled when model status is %s", async (status, message) => {
     mockGetMobileCapabilities.mockResolvedValue({
       platform: "android",
       mediaBackend: "android_media_codec",
       isEmulator: false,
       gpuBackend: null,
       analysisAvailable: true,
+      beatThisAvailable: true,
+      beatThisModelStatus: status,
       basicChordsAvailable: true,
       cremaAvailable: true,
-      cremaModelStatus,
+      cremaModelStatus: status,
       whisperAvailable: false,
       whisperModelStatus: "unavailable",
       stemSeparationAvailable: false,
@@ -583,7 +609,9 @@ describe("Desktop app mobile capability gates", () => {
     });
     renderApp(["/projects/proj_123"]);
 
-    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(await screen.findByText(`Advanced analysis · ${message}`)).toBeInTheDocument();
+    expect(screen.getByText(`Advanced Chords — Crema · ${message}`)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Analyze Track" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Refresh Chords" })).toBeEnabled();
   });
 
@@ -686,7 +714,7 @@ describe("Desktop app mobile capability gates", () => {
     expect(mockCancelJob).toHaveBeenCalledWith("job_whisper_setup");
   });
 
-  it("disables a stale desktop-only chord backend selection on Android", async () => {
+  it("replaces a stale desktop-only chord backend on Android", async () => {
     window.localStorage.setItem(
       "tuneforge.ui-preferences",
       JSON.stringify({
@@ -698,10 +726,9 @@ describe("Desktop app mobile capability gates", () => {
 
     renderApp(["/projects/proj_123"]);
 
-    expect(await screen.findByRole("button", { name: "Refresh Chords" })).toBeDisabled();
-    expect(await screen.findByText(
-      "LV Chordia is unavailable on this device/build — choose Built-in Chords.",
-    )).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Refresh Chords" })).toBeEnabled());
+    expect(JSON.parse(localStorage.getItem("tuneforge.ui-preferences") ?? "{}").defaultChordBackend)
+      .toBe("crema-advanced");
   });
 
   it("shows synced-stems guidance in mobile playback when local stems are unavailable", async () => {
@@ -765,7 +792,24 @@ describe("Desktop app mobile capability gates", () => {
     );
   });
 
-  it("offers and confirms a verified Turbo download from the normal lyrics action", async () => {
+  it.each([
+    ["unchecked", "Whisper Turbo · First use may download the model. Once verified, it works offline."],
+    ["download-required", "Whisper Turbo · Full model download required. Once verified, it works offline."],
+    ["corrupt", "Whisper Turbo failed verification. Retry to download and verify the full model again."],
+  ] as const)("starts one lyrics job for %s Whisper without setup confirmation", async (status, message) => {
+    const user = userEvent.setup();
+    enableAndroidRuntime();
+    const mobile = await mockGetMobileCapabilities();
+    mockGetMobileCapabilities.mockResolvedValue({ ...mobile!, whisperAvailable: true, whisperModelStatus: status });
+    setProjectLyrics("proj_123", emptyLyrics());
+    renderApp(["/projects/proj_123"]);
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Generate Lyrics" }));
+    await waitFor(() => expect(mockCreateLyrics).toHaveBeenCalledTimes(1));
+    expect(mockConfirm).not.toHaveBeenCalled();
+  });
+
+  it("confirms replacement once and submits nothing when cancelled", async () => {
     const user = userEvent.setup();
     mockGetMobileCapabilities.mockResolvedValue({
       platform: "android",
@@ -774,7 +818,7 @@ describe("Desktop app mobile capability gates", () => {
       gpuBackend: null,
       analysisAvailable: true,
       basicChordsAvailable: true,
-      whisperAvailable: false,
+      whisperAvailable: true,
       whisperModelStatus: "download-required",
       stemSeparationAvailable: false,
       generationTestingAvailable: true,
@@ -786,15 +830,17 @@ describe("Desktop app mobile capability gates", () => {
 
     expect(
       await screen.findByText(
-        "Whisper Turbo · Full 1.62 GB model download required. Installs once, then works offline.",
+        "Whisper Turbo · Full model download required. Once verified, it works offline.",
       ),
     ).toBeInTheDocument();
-    expect(await screen.findByRole("button", { name: "Download & Refresh Lyrics" })).toBeEnabled();
-    await user.click(screen.getByRole("button", { name: "Download & Refresh Lyrics" }));
+    mockConfirm.mockResolvedValueOnce(false);
+    await user.click(screen.getByRole("button", { name: "Refresh Lyrics" }));
+    expect(mockConfirm).toHaveBeenCalledTimes(1);
     expect(mockConfirm).toHaveBeenCalledWith(
-      expect.stringContaining("then refresh lyrics"),
-      expect.objectContaining({ okLabel: "Download & Refresh" }),
+      expect.stringContaining("replaces the current transcript"),
+      expect.objectContaining({ okLabel: "Refresh" }),
     );
+    expect(mockCreateLyrics).not.toHaveBeenCalled();
     expect(await screen.findByRole("button", { name: "Generate Stems" })).toBeDisabled();
   });
 
@@ -806,7 +852,7 @@ describe("Desktop app mobile capability gates", () => {
       gpuBackend: null,
       analysisAvailable: true,
       basicChordsAvailable: true,
-      whisperAvailable: false,
+      whisperAvailable: true,
       whisperModelStatus: "download-required",
       stemSeparationAvailable: false,
       generationTestingAvailable: true,
@@ -828,7 +874,7 @@ describe("Desktop app mobile capability gates", () => {
       "Whisper Turbo setup stopped. Retry downloads the full model from the beginning.",
     )).toBeInTheDocument();
     expect(await screen.findByRole("button", {
-      name: "Retry Download & Refresh Lyrics",
+      name: "Refresh Lyrics",
     })).toBeEnabled();
   });
 
@@ -983,6 +1029,73 @@ describe("Desktop app mobile capability gates", () => {
     await user.click(closeButton);
     await waitFor(() => expect(dialog).not.toBeInTheDocument());
     await waitFor(() => expect(trigger).toHaveFocus());
+  });
+
+  it.each(["Escape", "Back"])("dismisses Capo Shift before the drawer with %s", async (key) => {
+    const user = userEvent.setup();
+    window.history.replaceState({ fixture: "capo" }, "", window.location.href);
+    enableAndroidRuntime();
+    renderApp(["/projects/proj_123"]);
+    await user.click(await screen.findByRole("tab", { name: "Playback" }));
+    const opener = screen.getByRole("button", { name: "Open Practice Controls" });
+    await user.click(opener);
+    const drawer = screen.getByRole("dialog", { name: "Practice Controls" });
+    const capo = within(drawer).getByRole("button", { name: "Capo Shift" });
+    const marker = window.history.state.tuneforgePracticeControls;
+    await user.click(capo);
+    expect(capo).toHaveAttribute("aria-expanded", "true");
+    const dismiss = async () => {
+      if (key === "Escape") await user.keyboard("{Escape}");
+      else await act(async () => {
+        const popped = new Promise<void>((resolve) => window.addEventListener("popstate", () => resolve(), { once: true }));
+        window.history.back();
+        await popped;
+      });
+    };
+    await dismiss();
+    await waitFor(() => expect(capo).toHaveAttribute("aria-expanded", "false"));
+    expect(capo).toHaveFocus();
+    expect(window.history.state.tuneforgePracticeControls).toBe(marker);
+    expect(drawer).toBeVisible();
+    await dismiss();
+    await waitFor(() => expect(opener).toHaveFocus());
+    expect(drawer).not.toBeInTheDocument();
+    await waitFor(() => expect(window.history.state).toEqual({ fixture: "capo" }));
+  });
+
+  it("moves between the Android drawer and a wide panel without losing tempo, Follow or focus", async () => {
+    const user = userEvent.setup();
+    const media = installMatchMediaMock(true);
+    window.history.replaceState({ fixture: "practice" }, "", window.location.href);
+    enableAndroidRuntime();
+    setTempoAnalysis();
+    renderApp(["/projects/proj_123"]);
+    await user.click(await screen.findByRole("tab", { name: "Playback" }));
+    const follow = await screen.findByRole("button", { name: "Follow lyrics and chords" });
+    await user.click(follow);
+    const followed = follow.getAttribute("aria-pressed");
+    await user.click(screen.getByRole("button", { name: "Play playback" }));
+    await screen.findByRole("button", { name: "Pause playback" });
+    await user.click(screen.getByRole("button", { name: "Open Practice Controls" }));
+    const bpm = screen.getByRole("spinbutton", { name: "Playback BPM" });
+    bpm.focus();
+    fireEvent.change(bpm, { target: { value: "96" } });
+    act(() => media.setMatches(false));
+    const panel = await screen.findByRole("complementary", { name: "Practice Controls" });
+    await waitFor(() => expect(panel).toHaveFocus());
+    await waitFor(() => expect(window.history.state).toEqual({ fixture: "practice" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Open Practice Controls" })).not.toBeInTheDocument();
+    expect(screen.getByRole("spinbutton", { name: "Playback BPM" })).toHaveValue(96);
+    expect(follow).toHaveAttribute("aria-pressed", followed);
+    expect(screen.getByRole("button", { name: "Pause playback" })).toBeEnabled();
+    act(() => media.setMatches(true));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Open Practice Controls" })).toHaveFocus());
+    expect(panel).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("spinbutton", { name: "Playback BPM" })).toHaveValue(96);
+    await user.keyboard("{Escape}");
   });
 
   it("flushes typed and mixed debounced tempo edits through every drawer dismissal path", async () => {
@@ -1195,6 +1308,24 @@ describe("Desktop app mobile capability gates", () => {
     expect(screen.queryByText("Follow requires a chord timeline.")).not.toBeInTheDocument();
   });
 
+  it.each(["pending", "failed", "locked"])("avoids sync instructions for a %s processing prerequisite", async (state) => {
+    const user = userEvent.setup();
+    setProjectLyrics("proj_123", emptyLyrics());
+    setEmptyChords();
+    if (state === "locked") {
+      const { project } = await mockGetProject("proj_123");
+      setProjects([{ ...project, sync_status: "conflict", sync_editable: false }]);
+    } else {
+      mockGetRuntimePlatform.mockReturnValue("android");
+      if (state === "pending") mockGetMobileCapabilities.mockReturnValue(new Promise(() => {}));
+      else mockGetMobileCapabilities.mockRejectedValue(new Error("synthetic failure"));
+    }
+    renderApp(["/projects/proj_123"]);
+    await user.click(await screen.findByRole("tab", { name: "Playback" }));
+    expect(await screen.findByText(/Check the source and processing options in Project/)).toBeInTheDocument();
+    expect(screen.queryByText(/Sync .*from desktop/)).not.toBeInTheDocument();
+  });
+
   it("keeps loading distinct from confirmed absence before resolving auto mode", async () => {
     const user = userEvent.setup();
     let resolveLyrics!: (lyrics: LyricsResponse) => void;
@@ -1218,7 +1349,7 @@ describe("Desktop app mobile capability gates", () => {
 
     expect(
       await screen.findByText(
-        "No lyrics or chords on this device. Sync them from desktop, or use available Project tools.",
+        "Generate chords in Project and sync lyrics from desktop.",
       ),
     ).toBeInTheDocument();
   });
@@ -1349,7 +1480,7 @@ describe("Desktop app mobile capability gates", () => {
 
     await user.click(await screen.findByRole("tab", { name: "Playback" }));
     expect(await screen.findByRole("status")).toHaveTextContent(
-      "Lyrics and chords couldn’t be loaded on this device.",
+      "Lyrics and chords couldn’t be loaded.",
     );
     expect(screen.queryByRole("button", { name: /Generate|Refresh/i })).not.toBeInTheDocument();
     expect(screen.queryByText(/private path/i)).not.toBeInTheDocument();
@@ -1425,6 +1556,8 @@ describe("Desktop app mobile capability gates", () => {
     });
     const combinedBody = combinedLeadSheet.closest<HTMLElement>(".playback-practice-body");
     expect(combinedBody).not.toBeNull();
+    combinedBody?.style.setProperty("overflow-y", "auto");
+    combinedLeadSheet.style.overflowY = "visible";
     const combinedScrollTo = vi.fn();
     const combinedContentScrollTo = vi.fn();
     Object.defineProperties(combinedBody as HTMLElement, {
@@ -1432,15 +1565,17 @@ describe("Desktop app mobile capability gates", () => {
       scrollHeight: { configurable: true, value: 500 },
       scrollTo: { configurable: true, value: combinedScrollTo },
     });
-    Object.defineProperty(combinedLeadSheet, "scrollTo", {
-      configurable: true,
-      value: combinedContentScrollTo,
+    Object.defineProperties(combinedLeadSheet, {
+      clientHeight: { configurable: true, value: 480 },
+      scrollHeight: { configurable: true, value: 500 },
+      scrollTo: { configurable: true, value: combinedContentScrollTo },
     });
     const secondCombinedLyric = within(combinedLeadSheet).getByRole("button", { name: /0:08/i });
+    vi.spyOn(secondCombinedLyric, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 250, 100, 20));
     await user.click(secondCombinedLyric);
     await user.click(screen.getByRole("button", { name: "Play playback" }));
     await waitFor(() => expect(secondCombinedLyric.className).toContain("lead-sheet__row--active"));
-    await waitFor(() => expect(combinedScrollTo).toHaveBeenCalled());
+    await waitFor(() => expect(combinedScrollTo).toHaveBeenCalledWith({ behavior: "smooth", top: 210 }));
     expect(combinedContentScrollTo).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Pause playback" }));
 
@@ -1448,6 +1583,8 @@ describe("Desktop app mobile capability gates", () => {
     const leadSheet = screen.getByRole("group", { name: "Lyrics transcript" });
     const lyricsBody = leadSheet.closest<HTMLElement>(".playback-practice-body");
     expect(lyricsBody).not.toBeNull();
+    lyricsBody?.style.setProperty("overflow-y", "auto");
+    leadSheet.style.overflowY = "visible";
     const scrollTo = vi.fn();
     const contentScrollTo = vi.fn();
     Object.defineProperties(lyricsBody as HTMLElement, {
@@ -1460,6 +1597,7 @@ describe("Desktop app mobile capability gates", () => {
       value: contentScrollTo,
     });
     const secondLyric = within(leadSheet).getByRole("button", { name: /0:08/i });
+    vi.spyOn(secondLyric, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 250, 100, 20));
 
     await user.click(secondLyric);
     expect(sourceAudio.currentTime).toBeCloseTo(8, 3);
@@ -1468,7 +1606,7 @@ describe("Desktop app mobile capability gates", () => {
       expect(screen.getByRole("button", { name: "Pause playback" })).toBeInTheDocument(),
     );
     await waitFor(() => expect(secondLyric.className).toContain("lead-sheet__row--active"));
-    await waitFor(() => expect(scrollTo).toHaveBeenCalled());
+    await waitFor(() => expect(scrollTo).toHaveBeenCalledWith({ behavior: "smooth", top: 210 }));
     expect(contentScrollTo).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole("button", { name: "Pause playback" }));

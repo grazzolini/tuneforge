@@ -15,7 +15,6 @@ from sqlalchemy import case, func, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.config import get_settings
 from app.dependency_diagnostics import safe_dependency_remediation
 from app.engines.audio_encoding import (
     DurableAudioFormat,
@@ -40,12 +39,18 @@ from app.schemas import (
     ChordRequest,
     DrumSubstemsRequest,
     LyricsGenerateRequest,
+    ProjectImportRequest,
     StemRequest,
     VocalSubstemsRequest,
 )
 from app.services.analysis import analyze_project
-from app.services.beat_backends import beat_backend_runtime_device
-from app.services.chord_backends import chord_backend_runtime_device, resolve_chord_backend
+from app.services.beat_backends import (
+    beat_backend_runtime_device,
+    recommended_beat_backend,
+    require_beat_backend,
+    resolve_import_beat_backend,
+)
+from app.services.chord_backends import FAST_CHORD_BACKEND_ID, chord_backend_runtime_device, resolve_chord_backend
 from app.services.chords import detect_project_chords, project_chord_detection_source
 from app.services.drum_substems import (
     generate_drum_substems,
@@ -55,12 +60,20 @@ from app.services.drum_substems import (
 from app.services.lyrics import generate_project_lyrics
 from app.services.project_storage import queue_project_storage_reconciliation
 from app.services.projects import get_mutable_project, get_project
-from app.services.section_detection import generate_section_analysis, section_inputs
+from app.services.section_detection import (
+    generate_section_analysis,
+    require_section_detection,
+    section_inputs,
+    sections_unavailable_reason,
+)
 from app.services.stem_models import (
+    DEFAULT_STEM_MODEL_ID,
     DURABLE_AUDIO_ARTIFACT_TYPES,
     STEM_ARTIFACT_TYPES,
     TWO_STEMS_MODEL_ID,
     resolve_stem_model,
+    resolve_stem_model_id,
+    stem_runtime_support,
 )
 from app.services.stems import generate_stems, resolve_stem_source_artifact
 from app.services.transformations import (
@@ -284,6 +297,46 @@ def validate_bulk_activity_job_type(job_type: str) -> BulkActivityJobType:
     return cast(BulkActivityJobType, job_type)
 
 
+def create_import_jobs(
+    session: Session, runner: InProcessJobRunner, *, project: Project, request: ProjectImportRequest,
+) -> list[Job]:
+    """Build pending jobs in the import transaction. Dispatch only after commit."""
+    beat = resolve_import_beat_backend(request.beat_backend if "beat_backend" in request.model_fields_set else None)
+    chord = resolve_chord_backend(request.chord_backend)
+    fallback_from = request.chord_backend_fallback_from
+    if not chord.availability().available:
+        fallback_from = fallback_from or chord.id
+        chord = resolve_chord_backend(FAST_CHORD_BACKEND_ID, require_available=True)
+    stem = resolve_stem_model_id(request.stem_model)
+    if not stem_runtime_support(stem).available:
+        stem = resolve_stem_model_id(None)
+    jobs: list[Job] = []
+
+    def add(kind: BulkActivityJobType, payload: ProjectActivityJobPayload) -> None:
+        jobs.append(_create_project_activity_job(
+            session, runner, project=project, job_type=kind, payload=payload,
+        ))
+
+    add("analyze", AnalysisRequest(include_tempo=False, force=False, beat_backend=beat))
+    stems_supported = stem_runtime_support(stem).available
+    if stems_supported:
+        add("stems", StemRequest(
+            mode="stems", stem_model=stem, output_format=request.output_format, force=False,
+            chord_backend=chord.id, chord_backend_fallback_from=fallback_from, overwrite_chord_edits=False,
+        ))
+    add("chords", ChordRequest(backend=chord.id, backend_fallback_from=fallback_from, force=False))
+    add("lyrics", LyricsGenerateRequest(force=False))
+    if stems_supported and stem == DEFAULT_STEM_MODEL_ID and sections_unavailable_reason() is None:
+        add("sections", {})
+    return jobs
+
+
+def _require_analysis_backend(payload: AnalysisRequest | BulkJobRequest) -> None:
+    if "beat_backend" not in payload.model_fields_set:
+        payload.beat_backend = recommended_beat_backend()
+    require_beat_backend(payload.beat_backend)
+
+
 def create_project_activity_job(
     session: Session,
     runner: InProcessJobRunner,
@@ -293,6 +346,8 @@ def create_project_activity_job(
     payload: ProjectActivityJobPayload,
 ) -> Job:
     project = get_mutable_project(session, project_id)
+    if job_type == "analyze" and isinstance(payload, AnalysisRequest):
+        _require_analysis_backend(payload)
     job = _create_project_activity_job(session, runner, project=project, job_type=job_type, payload=payload)
     session.commit()
     session.refresh(job)
@@ -307,8 +362,10 @@ def create_bulk_activity_jobs(
     payload: BulkJobRequest,
 ) -> BulkActivityJobCreationResult:
     validated_job_type = validate_bulk_activity_job_type(payload.job_type)
-    if validated_job_type == "sections" and get_settings().runtime_platform in {"android", "ios", "mobile"}:
-        raise AppError("SECTIONS_UNAVAILABLE", "Section detection is available on desktop only.", status_code=409)
+    if validated_job_type == "sections":
+        require_section_detection()
+    if validated_job_type == "analyze":
+        _require_analysis_backend(payload)
     if validated_job_type == "convert_audio":
         with _CONVERSION_BATCH_CREATION_LOCK:
             return _create_bulk_activity_jobs_locked(
@@ -588,7 +645,12 @@ def _project_activity_job_payload(
         requested_stem_model = payload.stem_model
         if payload.mode == "two_stem" and requested_stem_model in {None, "default"}:
             requested_stem_model = TWO_STEMS_MODEL_ID
-        selected_stem_model = resolve_stem_model(requested_stem_model, require_available=False)
+        selected_stem_model = resolve_stem_model(requested_stem_model)
+        support = stem_runtime_support(selected_stem_model.id)
+        if not support.available:
+            raise AppError(
+                "STEM_MODEL_UNAVAILABLE", support.unavailable_reason or "Stem model unavailable.", status_code=409
+            )
         job_payload = payload.model_dump()
         job_payload["chord_backend"] = selected_chord_backend.id
         job_payload["stem_model"] = selected_stem_model.id

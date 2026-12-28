@@ -3108,7 +3108,7 @@ pub fn mobile_register_sync_staged_reference(
     )
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", test))]
 pub(super) fn can_upgrade_project_placeholder(
     project: &ProjectSchema,
     project_id: &str,
@@ -3126,7 +3126,18 @@ pub(super) fn can_upgrade_project_placeholder(
         )
 }
 
+fn delete_source_results(connection: &Connection, project_id: &str) -> Result<(), String> {
+    for sql in [
+        "DELETE FROM analysis_results WHERE project_id = ?1",
+        "DELETE FROM chord_timelines WHERE project_id = ?1",
+    ] {
+        connection.execute(sql, params![project_id]).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
 pub(super) fn delete_project_rows(connection: &Connection, project_id: &str) -> Result<(), String> {
+    delete_source_results(connection, project_id)?;
     for sql in [
         "DELETE FROM jobs WHERE project_id = ?1",
         "DELETE FROM artifacts WHERE project_id = ?1",
@@ -3142,7 +3153,7 @@ pub(super) fn delete_project_rows(connection: &Connection, project_id: &str) -> 
     Ok(())
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", test))]
 pub(super) fn discard_deleted_project_placeholders(
     connection: &Connection,
     root: &Path,
@@ -3190,7 +3201,7 @@ pub(super) fn discard_deleted_project_placeholders(
     Ok(())
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", test))]
 pub(super) fn clear_project_delete_tombstones_for_reimport(
     connection: &Connection,
     project_id: &str,
@@ -3226,7 +3237,7 @@ pub(super) fn source_filename(app: &AppHandle, source_path: &str) -> String {
         .to_string()
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", test))]
 pub(super) fn source_stem(file_name: &str) -> String {
     Path::new(file_name)
         .file_stem()
@@ -3406,67 +3417,194 @@ impl Drop for OwnedImportDirectory {
     }
 }
 
+#[cfg(any(target_os = "android", test))]
+fn check_existing_import(
+    existing: &ProjectSchema,
+    project_id: &str,
+    source_sha256: &str,
+) -> Result<(), MobileImportError> {
+    if can_upgrade_project_placeholder(existing, project_id, source_sha256) {
+        return Ok(());
+    }
+    let project_id = safe_legacy_project_id_component(&existing.id)?;
+    let name = existing.display_name.trim();
+    let project_name = if name.is_empty() || name.contains(['/', '\\']) {
+        "Existing track"
+    } else {
+        name
+    };
+    Err(MobileImportError::DuplicateProjectSource {
+        project_id,
+        project_name: project_name.to_string(),
+    })
+}
+
 #[cfg(target_os = "android")]
 pub fn mobile_import_project(
     app: AppHandle,
     payload: ProjectImportRequest,
-) -> Result<ProjectResponse, String> {
+) -> Result<ProjectResponse, MobileImportError> {
     let connection = db(&app)?;
     let root = app_data_root(&app)?;
+    AudioOutputFormat::parse(&payload.output_format).map_err(|_| MobileImportError::ImportConversionFailed)?;
     let source_is_uri = is_android_file_uri(&payload.source_path);
     let source = PathBuf::from(&payload.source_path);
     if !source_is_uri && !source.exists() {
-        return Err("Selected audio file does not exist.".to_string());
+        return Err(MobileImportError::ImportReadFailed);
     }
 
     let source_file_name = source_filename(&app, &payload.source_path);
-    let output_extension = payload.output_format.clone();
     let temporary_import = OwnedImportDirectory::create(&root.join("sync").join("imports"))?;
     let temporary_import_path = temporary_import.path.join("source");
-    copy_source_into_project(&app, &payload.source_path, &temporary_import_path)?;
-    let hash_source_path = &temporary_import_path;
-    let source_sha256 = file_sha256(hash_source_path)?;
+    copy_source_into_project(&app, &payload.source_path, &temporary_import_path)
+        .map_err(|_| MobileImportError::ImportReadFailed)?;
+    let source_sha256 = file_sha256(&temporary_import_path)?;
     let project_id = source_hash_to_project_id(&source_sha256)?;
-    discard_deleted_project_placeholders(&connection, &root, &project_id, &source_sha256)?;
-    let existing_project = find_existing_project_source(&connection, &project_id, &source_sha256)?;
-    let upgrading_placeholder = existing_project.as_ref().is_some_and(|project| {
-        can_upgrade_project_placeholder(project, &project_id, &source_sha256)
-    });
-    if let Some(existing) = existing_project {
-        if !upgrading_placeholder {
-            return Err(format!(
-                "This project is already imported with name \"{}\".",
-                existing.display_name
-            ));
+    if let Some(existing) = find_existing_project_source(&connection, &project_id, &source_sha256)? {
+        if existing.sync_status != "deleted" {
+            check_existing_import(&existing, &project_id, &source_sha256)?;
         }
     }
-    clear_project_delete_tombstones_for_reimport(&connection, &project_id)?;
-    let project_root = project_root_path(&root, &project_id)?;
-    let source_dir = project_root.join("source");
-    fs::create_dir_all(&source_dir).map_err(|error| error.to_string())?;
-    let conversion_source = &temporary_import_path;
-    let staged_import = source_dir.join(format!(".{}.{}", new_id("import"), output_extension));
-    let imported_path = source_dir.join(format!("imported.{output_extension}"));
-    let conversion_result =
-        convert_mobile_import(conversion_source, &staged_import, &output_extension).and_then(
-            |rendered| {
-                fs::rename(&staged_import, &imported_path)
-                    .map(|()| rendered)
-                    .map_err(|error| error.to_string())
-            },
-        );
-    let rendered = match conversion_result {
-        Ok(rendered) => rendered,
-        Err(message) => {
-            let _ = fs::remove_file(&staged_import);
-            return Err(format!(
-                "Android could not create durable {output_extension} audio: {message}"
-            ));
-        }
+    let staged = temporary_import.path.join(format!("converted.{}", payload.output_format));
+    let rendered = convert_mobile_import(&temporary_import_path, &staged, &payload.output_format)
+        .map_err(|_| MobileImportError::ImportConversionFailed)?;
+    let staged = StagedImport {
+        source_file_name, source_sha256, path: staged, rendered,
     };
+    let stems_supported = payload.auto_process && super::stems::runtime_available();
+    let (project, source, pending) = commit_staged_import(
+        &connection, &root, payload, staged, stems_supported,
+    )?;
+    let project_root = project_root_path(&root, &project.id)?;
+    spawn_playback_proxy_generation(
+        root.clone(), project_root, PathBuf::from(&source.path), source.id.clone(),
+    );
+    let tasks = pending.into_iter().map(|(id, action)| {
+        let root = root.clone();
+        let project = project.clone();
+        let source = source.clone();
+        super::processing_queue::processing_task(root.clone(), id.clone(), move || match action {
+            ImportAction::Analyze(beat) => super::audio::run_analysis_job(root, id, project, source, beat),
+            ImportAction::Chords(chord) => super::audio::run_chord_job(root, id, project, source, chord, false),
+            ImportAction::Stems(directory, hash) => {
+                let format = source.format.clone();
+                super::stems::run_stem_job(root, project.id, id, source, hash, "[]".into(), format, directory);
+            }
+            ImportAction::Lyrics => super::lyrics::run_lyrics_job(root, id, project, source, None, None),
+        })
+    }).collect();
+    // Protection errors mark every affected job failed. The committed song remains playable.
+    let _ = super::processing_queue::queue().submit_all(tasks);
+    Ok(ProjectResponse { project })
+}
+
+#[cfg(any(target_os = "android", test))]
+struct StagedImport {
+    source_file_name: String,
+    source_sha256: String,
+    path: PathBuf,
+    rendered: ImportAudioProperties,
+}
+
+#[cfg(any(target_os = "android", test))]
+enum ImportAction {
+    Analyze(String),
+    Chords(String),
+    Stems(PathBuf, String),
+    Lyrics,
+}
+
+#[cfg(any(target_os = "android", test))]
+type PendingImportJobs = Vec<(String, ImportAction)>;
+
+#[cfg(any(target_os = "android", test))]
+fn stage_import_jobs(
+    connection: &Connection, root: &Path, payload: &ProjectImportRequest, source: &ArtifactSchema,
+    stems_supported: bool,
+) -> Result<PendingImportJobs, String> {
+    let project_id = &source.project_id;
+    let beat = match payload.beat_backend.as_deref() {
+        Some("built-in") => "built-in",
+        _ => super::audio::DEFAULT_BEAT_ENGINE,
+    };
+    let chord = super::audio::resolve_mobile_chord_backend(payload.chord_backend.as_deref())?;
+    let create = |kind, body: Value| -> Result<String, String> {
+        let job = if kind == "lyrics" {
+            create_lyrics_running_job(connection, project_id, Some(source.id.clone()))?
+        } else {
+            create_pending_processing_job(connection, project_id, kind, Some(source.id.clone()))?
+        };
+        connection.execute("UPDATE jobs SET payload_json=?1 WHERE id=?2", params![body.to_string(), job.id])
+            .map_err(|error| error.to_string())?;
+        Ok(job.id)
+    };
+    // These revision snapshots are empty because only a brand-new project can enter this path.
+    let mut jobs = vec![
+        (create("analyze", json!({"beat_backend": beat, "force": false, "include_tempo": false,
+            "result_revision": null}))?, ImportAction::Analyze(beat.to_owned())),
+        (create("chords", json!({"backend": chord, "chord_backend": chord, "chord_source": "source",
+            "force": false, "overwrite_user_edits": false, "result_revision": null}))?,
+            ImportAction::Chords(chord.to_owned())),
+    ];
+    if stems_supported {
+        let hash = source.content_sha256.clone().ok_or("Imported audio has no checksum.")?;
+        let model = payload.stem_model.as_deref().unwrap_or(super::stems::MODEL);
+        if model != super::stems::MODEL {
+            return Err("Only six-stem Demucs is available on Android.".into());
+        }
+        let mut body = json!({"mode": "stems", "stem_model": model, "source_artifact_id": source.id,
+            "output_format": source.format, "force": false, "chord_backend": chord});
+        super::stems::set_stem_runtime_payload(&mut body, &hash, "[]");
+        let (job, directory) = super::stems::stage_stem_job(
+            connection, root, project_id, &source.id, body, &source.format,
+        )?;
+        jobs.push((job.id, ImportAction::Stems(directory, hash)));
+    }
+    jobs.push((create("lyrics", json!({"language_override": null, "lyrics_revision": null}))?, ImportAction::Lyrics));
+    Ok(jobs)
+}
+
+#[cfg(any(target_os = "android", test))]
+fn commit_staged_import(
+    connection: &Connection, root: &Path, payload: ProjectImportRequest, staged: StagedImport, stems_supported: bool,
+) -> Result<(ProjectSchema, ArtifactSchema, PendingImportJobs), MobileImportError> {
+    let StagedImport { source_file_name, source_sha256, path, rendered } = staged;
+    let project_id = source_hash_to_project_id(&source_sha256)?;
+    let output_extension = payload.output_format.clone();
+    let staged_metadata = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
+    if !path.starts_with(root) || !staged_metadata.is_file() {
+        return Err(MobileImportError::ImportFailed);
+    }
+    let size_bytes = staged_metadata.len() as i64;
+    let imported_sha256 = file_sha256(&path)?;
+    let _admission = super::audio::PROCESSING_ADMISSION.lock()
+        .map_err(|_| "Processing admission lock was poisoned.".to_string())?;
+    discard_deleted_project_placeholders(connection, root, &project_id, &source_sha256)?;
+    let guard = super::storage_cleanup::project_storage_mutation_guard();
+    let transaction = rusqlite::Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)
+        .map_err(|error| error.to_string())?;
+    let existing_project = find_existing_project_source(&connection, &project_id, &source_sha256)?;
+    if let Some(existing) = &existing_project {
+        check_existing_import(existing, &project_id, &source_sha256)?;
+    }
+    let upgrading_placeholder = existing_project.is_some();
+    if !upgrading_placeholder {
+        // Older deletions could leave read models referring to the previous artifact ID.
+        delete_source_results(connection, &project_id)?;
+    }
+    clear_project_delete_tombstones_for_reimport(connection, &project_id)?;
+    let project_root = project_root_path(&root, &project_id)?;
+    let mut imported_path = project_root.join("source").join(format!("imported.{output_extension}"));
+    super::storage_cleanup::prepare_owned_project_file(root, &project_root, &imported_path)?;
+    // A killed import can leave its source behind after SQLite rolls back. Never replace it.
+    let occupied = imported_path.try_exists().map_err(|error| error.to_string())?;
+    if occupied {
+        imported_path.set_file_name(format!("{}.{output_extension}", new_id("imported")));
+        super::storage_cleanup::prepare_owned_project_file(root, &project_root, &imported_path)?;
+    }
     let timestamp = now_iso();
     let display_name = payload
-        .display_name
+        .display_name.clone()
         .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| source_stem(&source_file_name));
     let project = ProjectSchema {
@@ -3488,17 +3626,11 @@ pub fn mobile_import_project(
         created_at: timestamp.clone(),
         updated_at: timestamp.clone(),
     };
-    let size_bytes = fs::metadata(&imported_path)
-        .map_err(|error| error.to_string())?
-        .len() as i64;
-    let imported_sha256 = file_sha256(&imported_path)?;
     let source_artifact_id = new_artifact_id()?;
     let artifact_metadata = json!({ "source_path": payload.source_path });
 
-    connection
-        .execute_batch("BEGIN IMMEDIATE")
-        .map_err(|error| error.to_string())?;
-    let persist_result = (|| -> Result<(), String> {
+    // Keep the staged file private until ownership and database writes have been checked.
+    {
         if upgrading_placeholder {
             connection.execute(
                 "UPDATE projects SET display_name = ?1, source_key_override = ?2, source_sha256 = ?3, source_path = ?4, imported_path = ?5, duration_seconds = ?6, sample_rate = ?7, channels = ?8, sync_status = 'local', sync_status_reason = NULL, sync_required_artifact_ids_json = ?9, sync_provider_device_ids_json = ?9, sync_conflict_count = 0, sync_status_updated_at = ?10, updated_at = ?10 WHERE id = ?11",
@@ -3559,23 +3691,31 @@ pub fn mobile_import_project(
             ],
         )
         .map_err(|error| error.to_string())?;
-        Ok(())
-    })();
-    if let Err(message) = persist_result {
-        let _ = connection.execute_batch("ROLLBACK");
-        let _ = fs::remove_file(&imported_path);
-        return Err(message);
     }
-    if let Err(error) = connection.execute_batch("COMMIT") {
-        let _ = connection.execute_batch("ROLLBACK");
-        let _ = fs::remove_file(&imported_path);
-        return Err(error.to_string());
+    let source = get_source_artifact(connection, &project_id)?;
+    let pending = if payload.auto_process && !upgrading_placeholder {
+        stage_import_jobs(connection, root, &payload, &source, stems_supported)?
+    } else {
+        Vec::new()
+    };
+    // Android disallows hard links. Reserve the name exclusively under the storage guard,
+    // then rename the staged audio on the same filesystem without copying it under the lock.
+    let _reservation = fs::File::create_new(&imported_path).map_err(|error| error.to_string())?;
+    let reserved = super::storage_cleanup::capture_owned_project_file(root, &project_root, &imported_path)?;
+    if fs::rename(&path, &imported_path).is_err() {
+        super::storage_cleanup::cleanup_owned_project_files(&[reserved]);
+        return Err(MobileImportError::ImportFailed);
     }
-
-    reconcile_project_storage_after_commit(&connection, &root, &project_id);
-    spawn_playback_proxy_generation(root, project_root, imported_path, source_artifact_id);
-
-    Ok(ProjectResponse { project })
+    let published = super::storage_cleanup::capture_owned_project_file(root, &project_root, &imported_path)?;
+    if transaction.commit().is_err() {
+        super::storage_cleanup::cleanup_owned_project_files(&[published]);
+        return Err(MobileImportError::ImportFailed);
+    }
+    drop(guard);
+    if !occupied {
+        reconcile_project_storage_after_commit(connection, root, &project_id);
+    }
+    Ok((project, source, pending))
 }
 
 #[cfg(any(target_os = "android", test))]
@@ -3699,6 +3839,7 @@ pub fn mobile_delete_project(app: AppHandle, project_id: String) -> Result<Delet
                 "source_sha256": project.source_sha256,
             }),
         )?;
+        delete_source_results(&connection, &project_id)?;
         for sql in [
             "DELETE FROM jobs WHERE project_id = ?1",
             "DELETE FROM artifacts WHERE project_id = ?1",
@@ -4220,6 +4361,164 @@ mod mobile_media_tests {
             serde_json::from_str::<Value>(&payload).unwrap()["export_result"],
             Value::Null
         );
+        drop(connection);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn synthetic_import(root: &Path, seed: &str, body: Value) -> Result<(ProjectSchema, ArtifactSchema, PendingImportJobs), MobileImportError> {
+        let connection = db_at_root(root)?;
+        let source = root.join(new_id("synthetic")).with_extension("wav");
+        write_mono_pcm_wav(
+            &source,
+            &crate::native_audio::decode::DecodedAudio {
+                samples: vec![0.05; 8000], sample_rate: 8000, channels: 1,
+            },
+        ).unwrap();
+        let path = root.join(new_id("converted")).with_extension("wav");
+        let rendered = convert_mobile_import(&source, &path, "wav")?;
+        let staged = StagedImport {
+            path: path.clone(), rendered, source_file_name: "synthetic.wav".into(), source_sha256: seed.repeat(64),
+        };
+        let imported = commit_staged_import(&connection, root, serde_json::from_value(body).unwrap(), staged, true)?;
+        assert!(!path.exists(), "Publication must move the staged file on Android");
+        Ok(imported)
+    }
+
+    #[test]
+    fn import_failures_only_expose_their_actionable_category() {
+        let failure = MobileImportError::from("I/O error at /private/song.wav".to_string());
+        assert_eq!(json!(failure), json!({"code": "IMPORT_FAILED"}));
+        assert_eq!(json!(MobileImportError::ImportReadFailed), json!({"code": "IMPORT_READ_FAILED"}));
+        assert_eq!(json!(MobileImportError::ImportConversionFailed), json!({"code": "IMPORT_CONVERSION_FAILED"}));
+    }
+
+    #[test]
+    fn import_commits_playable_audio_and_exactly_one_batch_per_new_song() {
+        let root = std::env::temp_dir().join(new_id("automatic-import"));
+        let connection = db_at_root(&root).unwrap();
+        let default_request = json!({"source_path": "synthetic.wav"});
+        let results = thread::scope(|scope| {
+            let first = scope.spawn(|| synthetic_import(&root, "a", default_request.clone()));
+            let second = scope.spawn(|| synthetic_import(&root, "a", default_request.clone()));
+            [first.join().unwrap(), second.join().unwrap()]
+        });
+        assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+        let conflict = results.iter().find_map(|result| result.as_ref().err()).unwrap();
+        let expected = json!({
+            "code": "DUPLICATE_PROJECT_SOURCE",
+            "details": {
+                "project_id": source_hash_to_project_id(&"a".repeat(64)).unwrap(),
+                "project_name": "synthetic",
+            },
+        });
+        assert_eq!(json!(conflict), expected);
+        let (mut existing, source, jobs) = results.into_iter().find_map(Result::ok).unwrap();
+        let precheck = check_existing_import(&existing, &existing.id, &"a".repeat(64)).unwrap_err();
+        assert_eq!(json!(precheck), expected);
+        existing.display_name = "content://picker/private/song.wav".into();
+        let private = check_existing_import(&existing, &existing.id, &"a".repeat(64)).unwrap_err();
+        assert_eq!(json!(private)["details"]["project_name"], "Existing track");
+        assert!(matches!(&jobs[0].1, ImportAction::Analyze(id) if id == "beat-this"));
+        assert!(matches!(&jobs[1].1, ImportAction::Chords(id) if id == "crema-advanced"));
+        assert!(matches!(&jobs[2].1, ImportAction::Stems(_, _)));
+        assert!(matches!(&jobs[3].1, ImportAction::Lyrics));
+        assert!(read_mobile_audio(Path::new(&source.path)).is_ok());
+        let (_, _, saved) = synthetic_import(&root, "b", json!({
+            "source_path": "second.wav", "chord_backend": "tuneforge-fast", "beat_backend": "built-in",
+        })).unwrap();
+        assert!(matches!(&saved[0].1, ImportAction::Analyze(id) if id == "built-in"));
+        assert!(matches!(&saved[1].1, ImportAction::Chords(id) if id == "tuneforge-fast"));
+        let (_, manual, empty) = synthetic_import(&root, "c", json!({
+            "source_path": "manual.wav", "auto_process": false,
+        })).unwrap();
+        assert!(empty.is_empty());
+        assert!(read_mobile_audio(Path::new(&manual.path)).is_ok());
+        let id = source_hash_to_project_id(&"d".repeat(64)).unwrap();
+        connection.execute("INSERT INTO projects (id, display_name, source_path, imported_path, sync_status, created_at, updated_at) VALUES (?1, 'Sync', '', '', 'remote_available', ?2, ?2)", params![id, now_iso()]).unwrap();
+        connection.execute(
+            "INSERT INTO analysis_results (project_id, estimated_key, analysis_version, created_at)
+             VALUES (?1, 'C', 'synced', ?2)", params![id, now_iso()],
+        ).unwrap();
+        assert!(synthetic_import(&root, "d", default_request).unwrap().2.is_empty());
+        assert_eq!(connection.query_row(
+            "SELECT estimated_key FROM analysis_results WHERE project_id = ?1", params![id],
+            |row| row.get::<_, String>(0),
+        ).unwrap(), "C");
+        assert_eq!(connection.query_row("SELECT COUNT(*) FROM jobs WHERE status='pending' AND started_at IS NULL", [], |row| row.get::<_, i64>(0)).unwrap(), 8);
+        drop(connection);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reimport_after_delete_does_not_hydrate_results_from_the_old_source() {
+        let root = std::env::temp_dir().join(new_id("reimport-results"));
+        let request = json!({"source_path": "test.wav", "auto_process": false});
+        let (project, source, _) = synthetic_import(&root, "a", request.clone()).unwrap();
+        let (other, _, _) = synthetic_import(&root, "b", request.clone()).unwrap();
+        let connection = db_at_root(&root).unwrap();
+        let timestamp = now_iso();
+        connection.execute(
+            "INSERT INTO analysis_results (project_id, source_artifact_id, estimated_key, analysis_version, created_at)
+             VALUES (?1, ?2, 'A minor', 'synthetic', ?3)",
+            params![project.id, source.id, timestamp],
+        ).unwrap();
+        connection.execute(
+            "INSERT INTO chord_timelines (project_id, source_artifact_id, source_segments_json, timeline_json,
+             backend, has_user_edits, created_at, updated_at) VALUES (?1, ?2, '[]', '[]', 'tuneforge-fast', 1, ?3, ?3)",
+            params![project.id, source.id, timestamp],
+        ).unwrap();
+        materialize_pending_result_revisions(&connection).unwrap();
+        assert!(synthetic_import(&root, "a", request.clone()).is_err());
+        assert!(current_result_revision(&connection, &project.id, "chords").unwrap().is_some());
+        delete_project_rows(&connection, &project.id).unwrap();
+        assert_eq!(connection.query_row(
+            "SELECT (SELECT COUNT(*) FROM analysis_results WHERE project_id = ?1)
+             + (SELECT COUNT(*) FROM chord_timelines WHERE project_id = ?1)",
+            params![project.id], |row| row.get::<_, i64>(0),
+        ).unwrap(), 0);
+        // Simulate an older installation that deleted the project but retained both rows.
+        connection.execute(
+            "INSERT INTO analysis_results (project_id, source_artifact_id, analysis_version, created_at)
+             VALUES (?1, ?2, 'legacy', ?3)", params![project.id, source.id, timestamp],
+        ).unwrap();
+        connection.execute(
+            "INSERT INTO chord_timelines (project_id, source_artifact_id, source_segments_json, timeline_json,
+             backend, has_user_edits, created_at, updated_at) VALUES (?1, ?2, '[]', '[]', 'tuneforge-fast', 1, ?3, ?3)",
+            params![project.id, source.id, timestamp],
+        ).unwrap();
+        reconcile_project_storage_after_commit(&connection, &root, &project.id);
+        drop(connection);
+        let (_, replacement, _) = synthetic_import(&root, "a", request).unwrap();
+        assert_ne!(source.id, replacement.id);
+        let reopened = db_at_root(&root).unwrap();
+        assert!(get_source_artifact(&reopened, &other.id).is_ok());
+        for result in ["analysis", "chords"] {
+            assert!(current_result_revision(&reopened, &project.id, result).unwrap().is_none());
+        }
+        drop(reopened);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn retry_after_interrupted_source_publication_uses_a_fresh_owned_path() {
+        let root = std::env::temp_dir().join(new_id("interrupted-import"));
+        let connection = db_at_root(&root).unwrap();
+        let id = source_hash_to_project_id(&"c".repeat(64)).unwrap();
+        let directory = project_root_path(&root, &id).unwrap().join("source");
+        fs::create_dir_all(&directory).unwrap();
+        let occupied = directory.join("imported.wav");
+        let unrelated = directory.join("sibling.wav");
+        fs::write(&occupied, b"interrupted").unwrap();
+        fs::write(&unrelated, b"unrelated").unwrap();
+        let request = json!({"source_path": "retry.wav"});
+        let (_, source, jobs) = synthetic_import(&root, "c", request.clone()).unwrap();
+        assert_ne!(Path::new(&source.path), occupied);
+        assert!(read_mobile_audio(Path::new(&source.path)).is_ok());
+        assert_eq!(jobs.len(), 4);
+        assert!(synthetic_import(&root, "c", request).is_err());
+        assert_eq!(fs::read(occupied).unwrap(), b"interrupted");
+        assert_eq!(fs::read(unrelated).unwrap(), b"unrelated");
+        assert_eq!(get_source_artifact(&connection, &id).unwrap().id, source.id);
         drop(connection);
         fs::remove_dir_all(root).unwrap();
     }

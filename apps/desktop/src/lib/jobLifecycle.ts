@@ -171,12 +171,16 @@ export class JobLifecycle {
       }
     }
     if (!capabilities || unknown && !terminal(job)) return;
-    if (["analyze", "chords", "lyrics"].includes(type) || unknown) queue(["runtime", "mobile-capabilities"]);
-    if (type === "analyze" || unknown) queue(["beat-backends"]);
-    if (type === "chords" || unknown) queue(["chord-backends"]);
-    if (type === "stems" || unknown) queue(["stem-models"]);
-    if (["stems", "drum_substems"].includes(type) || unknown) queue(["drum-substems", "capabilities"]);
-    if (type === "vocal_substems" || unknown) queue(["vocal-substems", "capabilities"]);
+    // Catalog refresh is advisory. Only persisted project data participates in the result barrier.
+    const refresh = (queryKey: QueryKey) => {
+      void this.queryClient.invalidateQueries({ queryKey }, { cancelRefetch: false });
+    };
+    if (["analyze", "chords", "lyrics"].includes(type) || unknown) refresh(["runtime", "mobile-capabilities"]);
+    if (type === "analyze" || unknown) refresh(["beat-backends"]);
+    if (type === "chords" || unknown) refresh(["chord-backends"]);
+    if (type === "stems" || unknown) refresh(["stem-models"]);
+    if (["stems", "drum_substems"].includes(type) || unknown) refresh(["drum-substems", "capabilities"]);
+    if (type === "vocal_substems" || unknown) refresh(["vocal-substems", "capabilities"]);
   }
   private observe(jobs: JobSchema[], allowTerminal = false) {
     for (const job of jobs) {

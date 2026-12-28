@@ -1068,6 +1068,8 @@ export interface components {
         };
         /** BeatBackendsResponse */
         BeatBackendsResponse: {
+            /** Recommended Backend */
+            recommended_backend?: string | null;
             /** Backends */
             backends: components["schemas"]["BeatBackendSchema"][];
         };
@@ -1158,6 +1160,8 @@ export interface components {
         };
         /** ChordBackendsResponse */
         ChordBackendsResponse: {
+            /** Recommended Backend */
+            recommended_backend?: string | null;
             /** Backends */
             backends: components["schemas"]["ChordBackendSchema"][];
         };
@@ -1725,6 +1729,11 @@ export interface components {
             /** Source Path */
             source_path: string;
             /**
+             * Auto Process
+             * @default true
+             */
+            auto_process?: boolean;
+            /**
              * Copy Into Project
              * @default true
              */
@@ -1900,6 +1909,8 @@ export interface components {
         };
         /** StemModelsResponse */
         StemModelsResponse: {
+            /** Sections Unavailable Reason */
+            sections_unavailable_reason?: string | null;
             /** Models */
             models: components["schemas"]["StemModelSchema"][];
         };

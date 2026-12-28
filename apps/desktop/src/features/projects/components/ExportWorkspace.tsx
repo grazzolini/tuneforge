@@ -72,7 +72,8 @@ export function ExportWorkspace() {
     exportMutation,
     filenameBase,
     goToStudio,
-    isMobileRuntime,
+    singleSelection,
+    systemPicker,
     latestExportJob,
     outputFormat,
     outputNames,
@@ -103,7 +104,55 @@ export function ExportWorkspace() {
   const restoreSubmitFocusRef = useRef(false);
   const { projectQuery } = useProjectViewModelContext();
   const projectDuration = projectQuery.data?.duration_seconds;
-  const selectionInputType = isMobileRuntime ? "radio" : "checkbox";
+  const selectionInputType = singleSelection ? "radio" : "checkbox";
+  const documentRows = ([
+    {
+      id: "lyrics" as const,
+      label: "Lyrics",
+      available: documentAvailability.lyrics,
+      reason: "Add or generate lyrics in Studio to export this document.",
+    },
+    {
+      id: "lyrics_with_chords" as const,
+      label: "Lyrics + chords",
+      available: documentAvailability.lyrics_with_chords,
+      reason: documentAvailability.lyrics
+        ? "Add or generate chords in Studio to export this document."
+        : "Add or generate lyrics and chords in Studio to export this document.",
+    },
+  ]).map((document) => {
+    const reasonId = `export-document-${document.id}-reason`;
+    const metadataId = `export-document-${document.id}-metadata`;
+    const describedBy = [
+      document.id === "lyrics_with_chords" ? metadataId : null,
+      !document.available ? reasonId : null,
+    ].filter(Boolean).join(" ") || undefined;
+    return (
+      <label className="export-artifact-row" key={document.id}>
+        <input
+          aria-label={document.label}
+          aria-describedby={describedBy}
+          checked={selectedDocumentIdSet.has(document.id)}
+          disabled={!document.available || (systemPicker && !audioSet)}
+          name={singleSelection ? "file-to-export" : undefined}
+          onChange={() => toggleGeneratedDocument(document.id)}
+          type={selectionInputType}
+        />
+        <span className="export-artifact-row__icon"><FileText aria-hidden="true" /></span>
+        <span className="export-artifact-row__copy">
+          <strong>{document.label}</strong>
+          <small id={document.id === "lyrics_with_chords" ? metadataId : undefined}>
+            TXT · UTF-8{document.id === "lyrics_with_chords" ? ` · ${documentChordContext}` : ""}
+          </small>
+          {!document.available ? <small className="field-reason" id={reasonId}>{document.reason}</small> : null}
+        </span>
+        <span className="export-artifact-row__status">
+          {selectedDocumentIdSet.has(document.id) ? <Check aria-hidden="true" /> : null}
+          {document.available && (!systemPicker || audioSet) ? "Available" : "Unavailable"}
+        </span>
+      </label>
+    );
+  });
   const controlsDisabled = Boolean(activeExportJob) || !workspaceReady;
   const destinationLabel = DESTINATIONS.find((destination) => destination.id === destinationType)?.label
     ?? "Destination";
@@ -120,7 +169,7 @@ export function ExportWorkspace() {
         <div>
           <span className="eyebrow">Project delivery</span>
           <h2 id="export-workspace-title">Export files</h2>
-          <p>{isMobileRuntime
+          <p>{systemPicker
             ? "Choose one existing audio artifact or project text file, then save it with Android’s system picker."
             : "Choose project audio and documents, then package local files."}</p>
         </div>
@@ -145,7 +194,7 @@ export function ExportWorkspace() {
         </div>
       ) : null}
 
-      {isMobileRuntime ? (
+      {systemPicker ? (
         <div className="notice notice--info" id="android-export-format-notice" role="status">
           Android exports one existing audio artifact, Lyrics TXT, or Lyrics + chords TXT at a time. The system
           provider chooses the location and handles name collisions.
@@ -191,14 +240,12 @@ export function ExportWorkspace() {
             <span>{audioSet.artifact.format.toUpperCase()} · {formatDuration(projectDuration)}</span>
           </div> : null}
 
-          {audioSet && !isMobileRuntime ? <fieldset className="export-presets" disabled={controlsDisabled}>
+          {audioSet && !singleSelection ? <fieldset className="export-presets" disabled={controlsDisabled}>
             <legend>Quick selections</legend>
             <button
-              aria-describedby={isMobileRuntime ? "android-multi-export-reason" : undefined}
               aria-pressed={preset === "track-and-stems"}
               className="button button--small"
-              disabled={!audioSet.stems.length || isMobileRuntime}
-              title={isMobileRuntime ? "Android currently exports one file at a time." : undefined}
+              disabled={!audioSet.stems.length}
               onClick={() => selectPreset("track-and-stems")}
               type="button"
             >Track + all stems</button>
@@ -209,39 +256,32 @@ export function ExportWorkspace() {
               type="button"
             >Track only</button>
             <button
-              aria-describedby={isMobileRuntime ? "android-multi-export-reason" : undefined}
               aria-pressed={preset === "stems"}
               className="button button--small"
-              disabled={!audioSet.stems.length || isMobileRuntime}
-              title={isMobileRuntime ? "Android currently exports one file at a time." : undefined}
+              disabled={!audioSet.stems.length}
               onClick={() => selectPreset("stems")}
               type="button"
             >All stems</button>
             <span className="export-presets__state">{preset === "custom" ? "Custom selection" : "Preset selection"}</span>
-            {isMobileRuntime ? (
-              <span className="field-reason" id="android-multi-export-reason">
-                All stems and track plus stems require multiple files. Android exports one file at a time.
-              </span>
-            ) : null}
           </fieldset> : null}
 
-          {isMobileRuntime ? (
+          {audioSet || singleSelection ? (
             <fieldset className="export-artifact-list" disabled={controlsDisabled}>
-              <legend>File to export</legend>
-              <p>Choose exactly one file. Audio set selection above remains the chord context for document exports.</p>
+              <legend>{singleSelection ? "File to export" : "Audio selection"}</legend>
+              {singleSelection ? <p>Choose one file. The audio set determines the chord context for documents.</p> : null}
               {audioSet ? [audioSet.artifact, ...audioSet.stems].map((artifact) => {
-                const unavailableReason = androidAudioUnavailableReason(artifact);
+                const unavailableReason = systemPicker ? androidAudioUnavailableReason(artifact) : null;
                 const reasonId = `android-export-audio-${artifact.id}-reason`;
                 return (
                   <label className="export-artifact-row" key={artifact.id}>
                     <input
-                      aria-label={isStemArtifact(artifact) ? artifactLabel(artifact) : audioSet.label}
+                      aria-label={singleSelection ? (isStemArtifact(artifact) ? artifactLabel(artifact) : audioSet.label) : undefined}
                       aria-describedby={unavailableReason ? reasonId : undefined}
                       checked={selectedIds.has(artifact.id)}
                       disabled={Boolean(unavailableReason)}
-                      name="android-file-to-export"
+                      name={singleSelection ? "file-to-export" : undefined}
                       onChange={() => toggleArtifact(artifact.id)}
-                      type="radio"
+                      type={selectionInputType}
                     />
                     <span className="export-artifact-row__icon"><ArtifactIcon artifact={artifact} /></span>
                     <span className="export-artifact-row__copy">
@@ -256,129 +296,19 @@ export function ExportWorkspace() {
                   </label>
                 );
               }) : null}
-              {([
-                {
-                  id: "lyrics" as const,
-                  label: "Lyrics",
-                  available: documentAvailability.lyrics,
-                  reason: "Add or generate lyrics in Studio to export this TXT file.",
-                },
-                {
-                  id: "lyrics_with_chords" as const,
-                  label: "Lyrics + chords",
-                  available: documentAvailability.lyrics_with_chords,
-                  reason: documentAvailability.lyrics
-                    ? "Add or generate chords in Studio to export this TXT file."
-                    : "Add or generate lyrics and chords in Studio to export this TXT file.",
-                },
-              ]).map((document) => {
-                const reasonId = `android-export-document-${document.id}-reason`;
-                const contextId = `android-export-document-${document.id}-context`;
-                return (
-                  <label className="export-artifact-row" key={document.id}>
-                    <input
-                      aria-label={document.label}
-                      aria-describedby={[document.id === "lyrics_with_chords" ? contextId : null, !document.available ? reasonId : null].filter(Boolean).join(" ") || undefined}
-                      checked={selectedDocumentIdSet.has(document.id)}
-                      disabled={!document.available || !audioSet}
-                      name="android-file-to-export"
-                      onChange={() => toggleGeneratedDocument(document.id)}
-                      type="radio"
-                    />
-                    <span className="export-artifact-row__icon"><FileText aria-hidden="true" /></span>
-                    <span className="export-artifact-row__copy">
-                      <strong>{document.label}</strong>
-                      <small id={document.id === "lyrics_with_chords" ? contextId : undefined}>
-                        TXT · UTF-8{document.id === "lyrics_with_chords" ? ` · ${documentChordContext}` : ""}
-                      </small>
-                      {!document.available ? <small className="field-reason" id={reasonId}>{document.reason}</small> : null}
-                    </span>
-                    <span className="export-artifact-row__status">
-                      {selectedDocumentIdSet.has(document.id) ? <Check aria-hidden="true" /> : null}
-                      {document.available && audioSet ? "Available" : "Unavailable"}
-                    </span>
-                  </label>
-                );
-              })}
+              {singleSelection ? documentRows : null}
             </fieldset>
-          ) : audioSet ? <fieldset className="export-artifact-list" disabled={controlsDisabled}>
-            <legend>Audio selection</legend>
-            {[audioSet.artifact, ...audioSet.stems].map((artifact) => (
-              <label className="export-artifact-row" key={artifact.id}>
-                <input
-                  checked={selectedIds.has(artifact.id)}
-                  name={isMobileRuntime ? "export-artifact" : undefined}
-                  onChange={() => toggleArtifact(artifact.id)}
-                  type={selectionInputType}
-                />
-                <span className="export-artifact-row__icon"><ArtifactIcon artifact={artifact} /></span>
-                <span className="export-artifact-row__copy">
-                  <strong>{isStemArtifact(artifact) ? artifactLabel(artifact) : audioSet.label}</strong>
-                  <small>{artifact.format.toUpperCase()} · {formatDuration(projectDuration)}</small>
-                </span>
-                <span className="export-artifact-row__status">
-                  {selectedIds.has(artifact.id) ? <Check aria-hidden="true" /> : null}
-                  Available
-                </span>
-              </label>
-            ))}
-          </fieldset> : null}
+          ) : null}
 
           {audioSet && !audioSet.stems.length ? (
             <p className="export-empty-stems">No stems yet for this audio set. <button className="button-link" onClick={goToStudio} type="button">Go to Studio</button></p>
           ) : null}
 
-          {!isMobileRuntime ? (
+          {!singleSelection ? (
             <fieldset className="export-artifact-list export-document-list" disabled={controlsDisabled}>
               <legend>Project documents</legend>
               <p>Plain-text documents generated from this project.</p>
-              {([
-                {
-                  id: "lyrics" as const,
-                  label: "Lyrics",
-                  available: documentAvailability.lyrics,
-                  reason: "Add or generate lyrics in Studio to export this document.",
-                },
-                {
-                  id: "lyrics_with_chords" as const,
-                  label: "Lyrics + chords",
-                  available: documentAvailability.lyrics_with_chords,
-                  reason: documentAvailability.lyrics
-                    ? "Add or generate chords in Studio to export this document."
-                    : "Add or generate lyrics and chords in Studio to export this document.",
-                },
-              ]).map((document) => {
-                const reasonId = `export-document-${document.id}-reason`;
-                const metadataId = `export-document-${document.id}-metadata`;
-                const describedBy = [
-                  document.id === "lyrics_with_chords" ? metadataId : null,
-                  !document.available ? reasonId : null,
-                ].filter(Boolean).join(" ") || undefined;
-                return (
-                  <label className="export-artifact-row" key={document.id}>
-                    <input
-                      aria-label={document.label}
-                      aria-describedby={describedBy}
-                      checked={selectedDocumentIdSet.has(document.id)}
-                      disabled={!document.available}
-                      onChange={() => toggleGeneratedDocument(document.id)}
-                      type="checkbox"
-                    />
-                    <span className="export-artifact-row__icon"><FileText aria-hidden="true" /></span>
-                    <span className="export-artifact-row__copy">
-                      <strong>{document.label}</strong>
-                      <small id={document.id === "lyrics_with_chords" ? metadataId : undefined}>
-                        TXT · UTF-8{document.id === "lyrics_with_chords" ? ` · ${documentChordContext}` : ""}
-                      </small>
-                      {!document.available ? <small className="field-reason" id={reasonId}>{document.reason}</small> : null}
-                    </span>
-                    <span className="export-artifact-row__status">
-                      {selectedDocumentIdSet.has(document.id) ? <Check aria-hidden="true" /> : null}
-                      {document.available ? "Available" : "Unavailable"}
-                    </span>
-                  </label>
-                );
-              })}
+              {documentRows}
               <p className="field-reason">Project documents are exported as .txt files.</p>
             </fieldset>
           ) : null}
@@ -418,7 +348,7 @@ export function ExportWorkspace() {
                   <strong>{["cancelled", "failed"].includes(latestExportJob.status) || !exportSummaryConsistent(latestExportJob) ? latestExportJob.status : latestExportJob.export_result?.outcome ?? latestExportJob.status}</strong>
                   {!latestExportJob.export_result || !exportSummaryConsistent(latestExportJob) ? (
                     <small>Export details are unavailable.</small>
-                  ) : isMobileRuntime ? (
+                  ) : systemPicker ? (
                     <small>{latestExportJob.status === "cancelled"
                       ? "Export was cancelled. A provider may retain partial output."
                       : latestExportJob.runtime_detail ?? (latestExportJob.status === "failed"
@@ -430,7 +360,7 @@ export function ExportWorkspace() {
               {selectedIds.size ? <label className="export-field">
                 <span>File format</span>
                 <select
-                  aria-describedby={isMobileRuntime ? "android-export-format-notice" : undefined}
+                  aria-describedby={systemPicker ? "android-export-format-notice" : undefined}
                   disabled={!workspaceReady || selectedIds.size === 0}
                   onChange={(event) => setOutputFormat(event.target.value as typeof outputFormat)}
                   value={outputFormat}
@@ -453,15 +383,17 @@ export function ExportWorkspace() {
                 ? <p className="field-reason">{selectedFormatCapability.reason}</p>
                 : null}
               <label className="export-field">
-                <span>{isMobileRuntime ? "Suggested file name" : "File name base"}</span>
+                <span>{systemPicker ? "Suggested file name" : "File name base"}</span>
                 <input onChange={(event) => setFilenameBase(event.target.value)} value={filenameBase} />
               </label>
               <fieldset className="export-destinations">
                 <legend>Destination</legend>
-                {DESTINATIONS.map(({ id, label, icon: Icon }) => {
+                {DESTINATIONS.filter(({ id }) =>
+                  capabilities?.destinations.some((item) => item.id === id && item.available)
+                  && (!singleSelection || id === "single_file"),
+                ).map(({ id, label, icon: Icon }) => {
                   const countCompatible = totalSelectedCount <= 1 ? id === "single_file" : id !== "single_file";
-                  const capability = capabilities?.destinations.find((candidate) => candidate.id === id);
-                  const unavailable = !countCompatible || capability?.available === false;
+                  const unavailable = !countCompatible;
                   const reasonId = `export-destination-${id}-reason`;
                   return (
                     <span className="export-destination-option" key={id}>
@@ -481,9 +413,7 @@ export function ExportWorkspace() {
                       </button>
                       {unavailable ? (
                         <small className="field-reason" id={reasonId}>
-                          {capability?.available === false
-                            ? capability.reason
-                            : totalSelectedCount <= 1
+                          {totalSelectedCount <= 1
                               ? "Choose File for one item."
                               : "Multiple items require Folder or ZIP."}
                         </small>
@@ -493,7 +423,7 @@ export function ExportWorkspace() {
                 })}
               </fieldset>
               {selectedDestinationCapability?.available === false ? <p className="field-reason">{selectedDestinationCapability.reason}</p> : null}
-              {!isMobileRuntime ? (
+              {!systemPicker ? (
                 <>
                   <button className="button button--ghost export-destination-picker" disabled={!totalSelectedCount || !workspaceReady} onClick={() => void chooseDestination()} type="button">
                     {destinationTarget ? "Change destination" : "Choose destination"}
@@ -501,7 +431,7 @@ export function ExportWorkspace() {
                   {destinationTarget ? <p className="export-destination-target" title={destinationTarget}>{destinationTarget}</p> : null}
                 </>
               ) : (
-                <p className="field-reason">Suggested name: {outputNames[0] ?? "Choose a file"}. Your Android provider confirms the final name and location.</p>
+                <p className="field-reason">Suggested name: {outputNames[0] ?? "Choose a file"}. Save one file at a time. Your Android provider confirms the final name and location.</p>
               )}
 
               <div className="export-preview">
@@ -530,7 +460,7 @@ export function ExportWorkspace() {
               <div className="export-package__summary" data-testid="export-compact-summary">
                 <div className="export-package__summary-copy" aria-live="polite">
                   <span>{totalSelectedCount} {totalSelectedCount === 1 ? "item" : "items"}</span>
-                  <strong>{destinationLabel} · {isMobileRuntime ? "Choose in system picker" : destinationTarget ? "Selected" : "Choose on export"}</strong>
+                  <strong>{destinationLabel} · {systemPicker ? "Choose in system picker" : destinationTarget ? "Selected" : "Choose on export"}</strong>
                 </div>
                 <button
                   className="button export-package__submit"
@@ -543,8 +473,8 @@ export function ExportWorkspace() {
                   type="button"
                 >
                   <Download aria-hidden="true" /> {exportMutation.isPending
-                    ? isMobileRuntime ? "Opening picker…" : "Opening destination…"
-                    : isMobileRuntime
+                    ? systemPicker ? "Opening picker…" : "Opening destination…"
+                    : systemPicker
                       ? `Export ${selectedDeliverableLabel ?? "file"}`
                       : `Export ${totalSelectedCount || ""} ${totalSelectedCount === 1 ? "file" : "files"}`}
                 </button>

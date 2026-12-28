@@ -4,6 +4,17 @@ These notes preserve context for later planning. GitHub owns status, priorities,
 scheduling, and release ordering; this is not a second issue tracker. Update or
 remove a note when its context is resolved. Notes do not authorize extra work.
 
+## Android ZIP export
+
+Consider one system picker for an archive of saved stems or TXT documents. Native archive
+creation needs temporary storage, cancellation, cleanup after restart and a verified receipt.
+Keep Android export limited to one item until those guarantees are in place.
+
+## Practice control discoverability
+
+Revisit the collapsed desktop panel during playback, the extra taps to open the Android
+drawer and accidental seeks when swiping up to show system navigation.
+
 ## Mega53 as a full stem model
 
 Evaluate full Mega53 as a possible default model alongside Demucs. Study model- and output-aware
@@ -112,6 +123,14 @@ budgets and contention, plus cancellation and failure behavior. The scheduler
 implementation remains a separate future decision.
 
 Source pointer: [job service](apps/backend/app/services/jobs.py).
+
+## Android stem CPU profile
+
+Consolidate the fixed Demucs CPU profile in [the runtime lock](packaging/demucs-android/runtime-lock.json),
+the job payload and runtime metrics in [stems.rs](apps/desktop/src-tauri/src/mobile_backend/stems.rs),
+and the manifest and worker checks in [DemucsRunner.java](apps/desktop/src-tauri/android/java/com/tuneforge/desktop/DemucsRunner.java).
+Test that the Torch and OpenBLAS settings agree across all three and that mismatches still
+fail validation. Preserve the current thread counts and runtime behavior.
 
 ## Android stem acceleration and alternate runtimes
 

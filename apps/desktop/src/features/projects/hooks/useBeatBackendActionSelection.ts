@@ -1,6 +1,5 @@
-import { useCallback } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { api } from "../../../lib/api";
+import { useCallback, useMemo } from "react";
+import { getRuntimePlatform } from "../../../lib/api";
 import { isAndroidRuntime } from "../../../lib/nativeAudio";
 import { usePreferences, type DefaultBeatAnalysisBackend } from "../../../lib/preferences";
 
@@ -10,49 +9,45 @@ export const ADVANCED_BEAT_UNAVAILABLE_MESSAGE =
   "Advanced Beat Analysis is unavailable on this device. Choose Built-in Beat Analysis in Settings.";
 
 export type BeatBackendActionSelection = {
-  beat_backend: DefaultBeatAnalysisBackend;
+  beat_backend?: DefaultBeatAnalysisBackend;
 };
 
 type BeatBackendRuntime = {
   androidRuntime: boolean;
   beatThisIncluded: boolean;
+  beatBackendResolved: boolean;
 };
 
 export function resolveBeatBackendActionSelection(
   defaultBeatAnalysisBackend: DefaultBeatAnalysisBackend,
-  runtime: BeatBackendRuntime = {
-    androidRuntime: isAndroidRuntime(),
-    beatThisIncluded: __TUNEFORGE_BEAT_THIS_INCLUDED__,
-  },
+  runtime: BeatBackendRuntime,
 ): BeatBackendActionSelection {
-  return {
-    beat_backend:
-      !runtime.androidRuntime && !runtime.beatThisIncluded
-        ? "built-in"
-        : defaultBeatAnalysisBackend,
-  };
+  if (!runtime.androidRuntime && !runtime.beatThisIncluded) return { beat_backend: "built-in" };
+  if (!runtime.androidRuntime && !runtime.beatBackendResolved) return {};
+  return { beat_backend: defaultBeatAnalysisBackend };
 }
 
 export function useBeatBackendActionSelection() {
-  const { defaultBeatAnalysisBackend } = usePreferences();
-  const mobileCapabilitiesQuery = useQuery({
-    queryKey: ["runtime", "mobile-capabilities"],
-    queryFn: () => api.getMobileCapabilities(),
-    staleTime: Infinity,
-  });
-
+  const { defaultBeatAnalysisBackend, beatBackendResolved, engineReports } = usePreferences();
+  const mobileCapabilities = engineReports.mobile;
+  const androidRuntime = getRuntimePlatform() === "android" || mobileCapabilities?.platform === "android" || isAndroidRuntime();
+  const selection = useMemo(() => resolveBeatBackendActionSelection(defaultBeatAnalysisBackend, {
+    androidRuntime, beatBackendResolved, beatThisIncluded: __TUNEFORGE_BEAT_THIS_INCLUDED__,
+  }), [androidRuntime, beatBackendResolved, defaultBeatAnalysisBackend]);
   const beatBackendForAction = useCallback(async (): Promise<BeatBackendActionSelection> => {
-    const mobileCapabilities = mobileCapabilitiesQuery.data;
-    const mobileRuntime = isAndroidRuntime() || mobileCapabilities !== null && mobileCapabilities !== undefined;
     if (
-      mobileRuntime &&
+      (androidRuntime || mobileCapabilities != null) &&
       defaultBeatAnalysisBackend === "beat-this" &&
       (mobileCapabilities?.platform !== "android" || mobileCapabilities.beatThisAvailable !== true)
     ) {
       throw new Error(ADVANCED_BEAT_UNAVAILABLE_MESSAGE);
     }
-    return resolveBeatBackendActionSelection(defaultBeatAnalysisBackend);
-  }, [defaultBeatAnalysisBackend, mobileCapabilitiesQuery.data]);
+    return selection;
+  }, [androidRuntime, defaultBeatAnalysisBackend, mobileCapabilities, selection]);
 
-  return { beatBackendForAction };
+  return {
+    beatBackendForAction,
+    beatBackendForImport: selection,
+    effectiveBeatBackend: selection.beat_backend ?? defaultBeatAnalysisBackend,
+  };
 }

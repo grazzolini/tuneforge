@@ -7,6 +7,7 @@ from pathlib import Path
 
 from app.config import get_settings
 from app.errors import AppError, JobCancelledError
+from app.services.runtime_capabilities import windows_cpu_only
 from app.utils.model_cache import (
     ModelAcquisitionError,
     ModelArtifact,
@@ -57,7 +58,7 @@ def _cache_verified(root: Path) -> bool:
 
 
 def vocal_substem_capabilities() -> dict[str, object]:
-    desktop = get_settings().runtime_platform not in {"android", "ios"}
+    desktop = not windows_cpu_only() and get_settings().runtime_platform not in {"android", "ios", "mobile"}
     dependencies = ("torch", "einops", "rotary_embedding_torch", "yaml")
     missing = any(importlib.util.find_spec(name) is None for name in dependencies)
     available = desktop and not missing

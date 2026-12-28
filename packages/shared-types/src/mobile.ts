@@ -10,13 +10,15 @@ export type MobileCapabilities = {
   isEmulator: boolean;
   gpuBackend: "vulkan" | "nnapi" | "qnn" | "coreml" | null;
   analysisAvailable: boolean;
+  recommendedBeatBackend?: "beat-this" | "built-in" | null;
+  recommendedChordBackend?: "crema-advanced" | "tuneforge-fast" | null;
   beatThisAvailable?: boolean;
-  beatThisModelStatus?: "ready" | "download-required" | "corrupt" | "unavailable";
+  beatThisModelStatus?: "unchecked" | "ready" | "download-required" | "corrupt" | "unavailable";
   basicChordsAvailable: boolean;
   cremaAvailable?: boolean;
-  cremaModelStatus?: "ready" | "download-required" | "corrupt" | "unavailable";
+  cremaModelStatus?: "unchecked" | "ready" | "download-required" | "corrupt" | "unavailable";
   whisperAvailable: boolean;
-  whisperModelStatus: "ready" | "download-required" | "corrupt" | "unavailable";
+  whisperModelStatus: "unchecked" | "ready" | "download-required" | "corrupt" | "unavailable";
   stemSeparationAvailable: boolean;
   generationTestingAvailable: boolean;
   maxRecommendedModel: "tiny" | "base" | "small" | "large-v3-turbo" | null;

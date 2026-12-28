@@ -61,7 +61,7 @@ function PlaybackModeHeader() {
     hasTimedLyricsTranscript,
     isEditingLyrics,
     isLyricsRunning,
-    isMobileRuntime,
+    actions,
     isTabImportOpen,
     lyricsFollowEnabled,
     lyricsMutation,
@@ -94,6 +94,22 @@ function PlaybackModeHeader() {
     : playbackDisplayMode === "lyrics"
       ? "Follow lyrics"
       : "Follow chords";
+  const followControl = (
+    <button
+      aria-describedby={actions.appBar && !followAvailable ? "playback-follow-unavailable-description" : undefined}
+      aria-label={actions.appBar ? followLabel : undefined}
+      aria-pressed={followEnabled}
+      className={`chip playback-follow-chip${followEnabled ? " chip--active" : ""}`}
+      disabled={!followAvailable}
+      onClick={() => followUsesTimedLyrics
+        ? handleSetLyricsFollowEnabled(!lyricsFollowEnabled)
+        : handleSetChordsFollowEnabled(!chordsFollowEnabled)}
+      title={!followAvailable ? followUnavailableDescription : followLabel}
+      type="button"
+    >
+      {actions.appBar ? "Follow" : followUsesTimedLyrics ? "Lyrics Follow" : "Chords Follow"}
+    </button>
+  );
 
   return (
     <>
@@ -109,29 +125,8 @@ function PlaybackModeHeader() {
                   : "Chords"}
             </h2>
           </div>
-          {isMobileRuntime ? (
-            <button
-              aria-describedby={
-                !followAvailable ? "playback-follow-unavailable-description" : undefined
-              }
-              aria-label={followLabel}
-              aria-pressed={followEnabled}
-              className={`chip playback-follow-chip${followEnabled ? " chip--active" : ""}`}
-              disabled={!followAvailable}
-              onClick={() => {
-                if (followUsesTimedLyrics) {
-                  handleSetLyricsFollowEnabled(!lyricsFollowEnabled);
-                } else {
-                  handleSetChordsFollowEnabled(!chordsFollowEnabled);
-                }
-              }}
-              title={!followAvailable ? followUnavailableDescription : followLabel}
-              type="button"
-            >
-              Follow
-            </button>
-          ) : null}
-          {isMobileRuntime && !followAvailable ? (
+          {actions.appBar ? followControl : null}
+          {actions.appBar && !followAvailable ? (
             <span
               className="artifact-meta playback-follow-explanation"
               id="playback-follow-unavailable-description"
@@ -143,7 +138,7 @@ function PlaybackModeHeader() {
 
         <div className="playback-practice-surface__controls">
           <div className="playback-mode-toggle" role="group" aria-label="Playback display mode">
-            {isMobileRuntime ? (
+            {actions.appBar ? (
               (["lyrics", "chords", "combined"] as const).map((mode) => {
                 const selected = playbackDisplayMode === mode;
                 return (
@@ -192,7 +187,7 @@ function PlaybackModeHeader() {
             )}
           </div>
 
-          {!isMobileRuntime ? (
+          {!actions.appBar ? (
             <div className="button-row playback-practice-actions">
               {lyricsSelected && hasLyricsTranscript && !isEditingLyrics ? (
                 <button
@@ -220,34 +215,7 @@ function PlaybackModeHeader() {
               >
                 Import Tab
               </button>
-              {lyricsSelected ? (
-                <button
-                  aria-pressed={hasTimedLyricsTranscript && lyricsFollowEnabled}
-                  className={`chip playback-follow-chip${
-                    hasTimedLyricsTranscript && lyricsFollowEnabled ? " chip--active" : ""
-                  }`}
-                  disabled={!hasTimedLyricsTranscript}
-                  onClick={() => handleSetLyricsFollowEnabled(!lyricsFollowEnabled)}
-                  title={
-                    hasTimedLyricsTranscript
-                      ? undefined
-                      : "Lyrics Follow requires timed lyrics."
-                  }
-                  type="button"
-                >
-                  Lyrics Follow
-                </button>
-              ) : null}
-              {playbackDisplayMode === "chords" ? (
-                <button
-                  aria-pressed={chordsFollowEnabled}
-                  className={`chip playback-follow-chip${chordsFollowEnabled ? " chip--active" : ""}`}
-                  onClick={() => handleSetChordsFollowEnabled(!chordsFollowEnabled)}
-                  type="button"
-                >
-                  Chords Follow
-                </button>
-              ) : null}
+              {followControl}
             </div>
           ) : null}
         </div>
@@ -552,7 +520,7 @@ function LyricsPracticePanel() {
     hasLyricsTranscript,
     hasTimedLyricsTranscript,
     isEditingLyrics,
-    isMobileRuntime,
+    practiceAvailability,
     lyricsPracticeStatus,
     lyricsPracticeRefreshFailed,
     lyricsJob,
@@ -604,7 +572,7 @@ function LyricsPracticePanel() {
         </div>
       ) : (
         <EmptyPracticeState
-          copy={practiceLaneStateCopy("lyrics", lyricsPracticeStatus, isMobileRuntime)}
+          copy={practiceLaneStateCopy("lyrics", lyricsPracticeStatus, practiceAvailability.lyrics)}
           announce
         />
       )}
@@ -716,7 +684,7 @@ function ChordsPracticePanel() {
     practiceModeFallbackMessage,
     chordsPracticeStatus,
     chordsPracticeRefreshFailed,
-    isMobileRuntime,
+    practiceAvailability,
     showSupportingCopy,
   } = useProjectViewModelContext();
   const handlePracticeTargetSpacePlayback = usePracticeTargetSpacePlayback();
@@ -726,7 +694,7 @@ function ChordsPracticePanel() {
     return (
       <div className="playback-practice-body playback-practice-body--chords">
         <EmptyPracticeState
-          copy={practiceLaneStateCopy("chords", chordsPracticeStatus, isMobileRuntime)}
+          copy={practiceLaneStateCopy("chords", chordsPracticeStatus, practiceAvailability.chords)}
           announce
         />
         {chordErrorMessage ? <p className="inline-error">{chordErrorMessage}</p> : null}
@@ -855,7 +823,7 @@ function CombinedLeadSheetPanel() {
     displayedChords,
     displayedLyrics,
     isEditingLyrics,
-    isMobileRuntime,
+    practiceAvailability,
     lyricsJob,
     lyricsPracticeStatus,
     lyricsPracticeRefreshFailed,
@@ -896,7 +864,8 @@ function CombinedLeadSheetPanel() {
           copy={combinedPracticeStateCopy(
             lyricsPracticeStatus,
             chordsPracticeStatus,
-            isMobileRuntime,
+            practiceAvailability.lyrics,
+            practiceAvailability.chords,
           )}
           announce
         />
@@ -908,7 +877,7 @@ function CombinedLeadSheetPanel() {
             "lyrics",
             lyricsPracticeStatus,
             "chords",
-            isMobileRuntime,
+            practiceAvailability.lyrics,
           )}
         />
       ) : null}
@@ -918,7 +887,7 @@ function CombinedLeadSheetPanel() {
             "chords",
             chordsPracticeStatus,
             "lyrics",
-            isMobileRuntime,
+            practiceAvailability.chords,
           )}
         />
       ) : null}
@@ -1108,30 +1077,27 @@ function PracticeContextMessage({ copy }: { copy: string }) {
   );
 }
 
+type PracticeAction = ReturnType<typeof useProjectViewModelContext>["practiceAvailability"]["lyrics"];
+
 function practiceLaneStateCopy(
   lane: "lyrics" | "chords",
   status: ReturnType<typeof useProjectViewModelContext>["lyricsPracticeStatus"],
-  isMobileRuntime: boolean,
+  action: PracticeAction,
 ) {
   const label = lane === "lyrics" ? "Lyrics" : "Chords";
-  if (status === "loading") {
-    return "Loading practice data…";
-  }
-  if (status === "error") {
-    return isMobileRuntime
-      ? `${label} couldn’t be loaded on this device.`
-      : `${label} couldn’t be loaded.`;
-  }
-  return isMobileRuntime
-    ? `No ${lane} on this device. Sync them from desktop, or use available Project tools.`
-    : `No ${lane} are available for this project. Use Project tools to generate them.`;
+  if (status === "loading") return "Loading practice data…";
+  if (status === "error") return `${label} couldn’t be loaded.`;
+  if (action === "sync") return `No ${lane} on this device. Sync them from desktop.`;
+  return action === "generate"
+    ? `No ${lane} are available for this project. Use Project tools to generate them.`
+    : `No ${lane} are available. Check the source and processing options in Project.`;
 }
 
 function partialPracticeStateCopy(
   lane: "lyrics" | "chords",
   status: ReturnType<typeof useProjectViewModelContext>["lyricsPracticeStatus"],
   visibleLane: "lyrics" | "chords",
-  isMobileRuntime: boolean,
+  action: PracticeAction,
 ) {
   if (status === "loading") {
     return "Loading practice data…";
@@ -1140,35 +1106,34 @@ function partialPracticeStateCopy(
   if (status === "error") {
     return `${label} couldn’t be loaded; showing ${visibleLane}.`;
   }
-  return isMobileRuntime
-    ? `No ${lane} on this device; showing ${visibleLane}.`
-    : `No ${lane} are available; showing ${visibleLane}.`;
+  return action !== "sync"
+    ? `No ${lane} are available; showing ${visibleLane}.`
+    : `No ${lane} on this device; showing ${visibleLane}.`;
 }
 
 function combinedPracticeStateCopy(
   lyricsStatus: ReturnType<typeof useProjectViewModelContext>["lyricsPracticeStatus"],
   chordsStatus: ReturnType<typeof useProjectViewModelContext>["chordsPracticeStatus"],
-  isMobileRuntime: boolean,
+  lyrics: PracticeAction,
+  chords: PracticeAction,
 ) {
-  if (lyricsStatus === "loading" || chordsStatus === "loading") {
-    return "Loading practice data…";
-  }
+  if (lyricsStatus === "loading" || chordsStatus === "loading") return "Loading practice data…";
   if (lyricsStatus === "empty" && chordsStatus === "empty") {
-    return isMobileRuntime
-      ? "No lyrics or chords on this device. Sync them from desktop, or use available Project tools."
-      : "No lyrics or chords are available for this project. Use Project tools to generate them.";
+    if (lyrics === "project" || chords === "project") {
+      return "No lyrics or chords are available. Check the source and processing options in Project.";
+    }
+    if (lyrics === "generate" && chords === "generate") {
+      return "No lyrics or chords are available for this project. Use Project tools to generate them.";
+    }
+    if (lyrics === "generate" || chords === "generate") {
+      return lyrics === "generate"
+        ? "Generate lyrics in Project and sync chords from desktop."
+        : "Generate chords in Project and sync lyrics from desktop.";
+    }
+    return "No lyrics or chords on this device. Sync them from desktop.";
   }
-  if (lyricsStatus === "error" && chordsStatus === "error") {
-    return isMobileRuntime
-      ? "Lyrics and chords couldn’t be loaded on this device."
-      : "Lyrics and chords couldn’t be loaded.";
-  }
-  if (lyricsStatus === "error") {
-    return isMobileRuntime
-      ? "Lyrics couldn’t be loaded. No chords are available on this device."
-      : "Lyrics couldn’t be loaded. No chords are available.";
-  }
-  return isMobileRuntime
-    ? "Chords couldn’t be loaded. No lyrics are available on this device."
+  if (lyricsStatus === "error" && chordsStatus === "error") return "Lyrics and chords couldn’t be loaded.";
+  return lyricsStatus === "error"
+    ? "Lyrics couldn’t be loaded. No chords are available."
     : "Chords couldn’t be loaded. No lyrics are available.";
 }

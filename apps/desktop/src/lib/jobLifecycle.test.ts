@@ -619,6 +619,32 @@ describe("shared job lifecycle", () => {
     await advance();
     expect(await one).toEqual(await two);
   });
+  it.each([
+    ["analyze", "beat-backends", "analysis"],
+    ["chords", "chord-backends", "chords"],
+    ["stems", "stem-models", "artifacts"],
+  ])("acknowledges %s while an active catalog remains unresolved", async (type, catalog, family) => {
+    const f = fixture();
+    const pending = new QueryObserver(f.queryClient, { queryKey: [catalog], queryFn: () => new Promise(() => {}) });
+    const stop = pending.subscribe(() => {});
+    disposals.push(() => { stop(); pending.destroy(); });
+    const read = vi.fn().mockResolvedValueOnce(["before"]).mockResolvedValue(["after"]);
+    const result = new QueryObserver(f.queryClient, { queryKey: [family, "p"], queryFn: read });
+    const detach = result.subscribe(() => {});
+    disposals.push(() => { detach(); result.destroy(); });
+    await advance();
+    const completed = job("finished", "completed", type);
+    f.setRows([completed]);
+    const acknowledged = vi.fn();
+    const submission = f.client.createExport("p", request).then(acknowledged);
+    f.submission.resolve({ job: completed });
+    await advance();
+    expect(acknowledged).toHaveBeenCalledOnce();
+    expect(result.getCurrentResult().data).toEqual(["after"]);
+    expect(pending.getCurrentResult().isPending).toBe(true);
+    await submission;
+  });
+
   it("refreshes capability selection at stage changes, not each unchanged active tick", async () => {
     const f = fixture();
     f.setRows([job("analysis", "running", "analyze")]);

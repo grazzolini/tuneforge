@@ -3,6 +3,7 @@ import {
   type KeyboardEvent,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -65,10 +66,10 @@ export const PlaybackPracticeRail = forwardRef<
     handleSetPrecountClickCount,
     handleSetPrecountEnabled,
     handleSetPrecountLoopEnabled,
-    canGenerateStems,
+    practiceAvailability,
     informationDensity,
     hasActiveStemControls,
-    isMobileRuntime,
+    actions,
     isIOSRuntime,
     isStemPlayback,
     lowerCapoPreview,
@@ -131,9 +132,11 @@ export const PlaybackPracticeRail = forwardRef<
         : `${tempoTargetBpm.toFixed(0)} BPM (${tempoPlaybackRate.toFixed(3)}x)`
       : "Waiting for tempo analysis";
   const stemEmptyCopy =
-    isMobileRuntime && !canGenerateStems
+    practiceAvailability.stems === "sync"
       ? "Stems are unavailable on this device. Sync desktop-generated stems to practice individual parts."
-      : "Generate stems from Project workspace for source track or selected mix.";
+      : practiceAvailability.stems === "generate"
+        ? "Generate stems from Project workspace for source track or selected mix."
+        : "Check the source and processing options in Project to generate stems.";
   const loopAlignmentLabel = (mode: LoopAlignmentMode) => {
     if (mode === "beat") return "Beat";
     if (mode === "bar") return "Bar";
@@ -171,6 +174,17 @@ export const PlaybackPracticeRail = forwardRef<
   useEffect(() => () => {
     flushTempoDraftRef.current();
   }, []);
+
+  useLayoutEffect(() => {
+    const rail = railRef.current;
+    return () => {
+      if (variant === "desktop" && rail?.contains(document.activeElement)) {
+        window.setTimeout(() => {
+          document.querySelector<HTMLElement>("[aria-label='Open Practice Controls']")?.focus({ preventScroll: true });
+        }, 0);
+      }
+    };
+  }, [variant]);
 
   const clearTempoCommitTimer = () => {
     if (tempoCommitTimer.current !== null) {
@@ -264,11 +278,14 @@ export const PlaybackPracticeRail = forwardRef<
   return (
     <aside
       className={`panel playback-practice-rail playback-practice-rail--${variant}`}
+      aria-label={variant === "desktop" ? "Practice Controls" : undefined}
       data-practice-controls-variant={variant}
+      tabIndex={-1}
       ref={railRef}
       onPointerDownCapture={() => { pointerFocusRef.current = true; }}
       onKeyDownCapture={() => { pointerFocusRef.current = false; }}
-      onPointerLeave={() => {
+      onPointerLeave={(event) => {
+        if (event.pointerType === "touch") return;
         if (pointerFocusRef.current && railRef.current?.contains(document.activeElement)) {
           (document.activeElement as HTMLElement).blur();
         }
@@ -302,7 +319,7 @@ export const PlaybackPracticeRail = forwardRef<
         </span>
       </div>
       <div className="playback-practice-rail__content">
-      {variant === "drawer" ? (
+      {variant === "drawer" && actions.appBar ? (
         <section className="playback-picker-group playback-levels">
           <OutputVolumeControl
             gain={projectOutputGain}

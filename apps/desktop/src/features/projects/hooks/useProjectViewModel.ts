@@ -6,12 +6,14 @@ import {
   api,
   getRuntimePlatform,
   getProjectSyncSummary,
+  mobileAnalysisModelDescription,
   type ArtifactSchema,
   type JobSchema,
   type LyricsGenerateRequest,
   type LyricsResponse,
   type ProjectSchema,
 } from "../../../lib/api";
+import { clientActions, processingSupport } from "../../../lib/capabilities";
 import { usePreferences } from "../../../lib/preferences";
 import { getNativeAudioCapabilities, isWebAudioBackendForced } from "../../../lib/nativeAudio";
 import {
@@ -218,7 +220,7 @@ function resolveDefaultPlaybackDisplayMode(
 function practiceModeFallbackCopy(
   lane: PracticeLane,
   status: PracticeLaneStatus,
-  isMobileRuntime: boolean,
+  canGenerate: boolean,
 ) {
   if (status === "available") {
     return null;
@@ -230,9 +232,9 @@ function practiceModeFallbackCopy(
   const visibleLane = lane === "lyrics" ? "chords" : "lyrics";
   return status === "error"
     ? `${laneLabel} couldn’t be loaded; showing ${visibleLane}.`
-    : isMobileRuntime
-      ? `No ${lane} on this device; showing ${visibleLane}.`
-      : `No ${lane} are available; showing ${visibleLane}.`;
+    : canGenerate
+      ? `No ${lane} are available; showing ${visibleLane}.`
+      : `No ${lane} on this device; showing ${visibleLane}.`;
 }
 
 function resolvePracticeLaneStatus({
@@ -293,15 +295,20 @@ function loopRangeFromPoints(
   };
 }
 
-function verticalPracticeScrollContainer(
-  content: HTMLDivElement,
-  isMobileRuntime: boolean,
-) {
-  if (!isMobileRuntime) {
+function canScrollVertically(element: HTMLElement) {
+  if (element.scrollHeight <= element.clientHeight) {
+    return false;
+  }
+  const { overflowY } = getComputedStyle(element);
+  return overflowY === "auto" || overflowY === "scroll";
+}
+
+function verticalPracticeScrollContainer(content: HTMLDivElement) {
+  if (canScrollVertically(content)) {
     return content;
   }
-  const nestedScroller = content.closest<HTMLElement>(".playback-practice-body");
-  return nestedScroller ?? content;
+  const body = content.closest<HTMLElement>(".playback-practice-body");
+  return body && canScrollVertically(body) ? body : content;
 }
 
 export function useProjectViewModel() {
@@ -325,6 +332,7 @@ export function useProjectViewModel() {
     updateActiveLoopRange,
   } = usePlayback();
   const {
+    engineReports,
     defaultPlaybackDisplayMode,
     defaultBeatAnalysisBackend,
     defaultChordBackend,
@@ -339,7 +347,7 @@ export function useProjectViewModel() {
     enharmonicDisplayMode,
     informationDensity,
   } = usePreferences();
-  const { beatBackendForAction } = useBeatBackendActionSelection();
+  const { beatBackendForAction, effectiveBeatBackend } = useBeatBackendActionSelection();
   const { chordBackendForAction } = useChordBackendActionSelection();
   const chordSegmentRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const chordTimelineRef = useRef<HTMLDivElement | null>(null);
@@ -441,10 +449,15 @@ export function useProjectViewModel() {
   });
   const mobilePlatform = getRuntimePlatform() ?? mobileCapabilitiesQuery.data?.platform;
   const isIOSRuntime = mobilePlatform === "ios";
-  const isMobileRuntime = mobilePlatform != null;
-  const mobileModelsChecking = isMobileRuntime && mobileCapabilitiesQuery.isPending;
-  const mobileModelsError = isMobileRuntime && mobileCapabilitiesQuery.isError;
-  const mobileModelsReady = !isMobileRuntime || mobileCapabilitiesQuery.isSuccess;
+  const actions = clientActions(mobilePlatform);
+  const needsDeviceReport = mobilePlatform != null;
+  const support = processingSupport(
+    engineReports,
+    { defaultBeatAnalysisBackend: effectiveBeatBackend, defaultChordBackend, defaultStemModel },
+  );
+  const mobileModelsChecking = needsDeviceReport && mobileCapabilitiesQuery.isPending;
+  const mobileModelsError = needsDeviceReport && mobileCapabilitiesQuery.isError;
+  const mobileModelsReady = !needsDeviceReport || mobileCapabilitiesQuery.isSuccess;
   const projectQuery = useQuery({
     queryKey: ["project", projectId],
     queryFn: async () => (await api.getProject(projectId)).project,
@@ -499,8 +512,7 @@ export function useProjectViewModel() {
   const analyzeMutation = useMutation({
     mutationFn: async () => {
       assertProjectEditable();
-      const beatBackendSelection = await beatBackendForAction();
-      return api.analyzeProject(projectId, { beat_backend: beatBackendSelection.beat_backend });
+      return api.analyzeProject(projectId, await beatBackendForAction());
     },
   });
 
@@ -715,7 +727,7 @@ export function useProjectViewModel() {
     queryKey: ["drum-substems", "capabilities"],
     queryFn: api.getDrumSubstemCapabilities,
     enabled: Boolean(projectId) && typeof window !== "undefined"
-      && "__TAURI_INTERNALS__" in window && !isMobileRuntime,
+      && "__TAURI_INTERNALS__" in window && actions.refineStems,
     staleTime: 60_000,
   });
   const drumMutation = useMutation({
@@ -760,7 +772,7 @@ export function useProjectViewModel() {
   const vocalCapabilitiesQuery = useQuery({
     queryKey: ["vocal-substems", "capabilities"],
     queryFn: api.getVocalSubstemCapabilities,
-    enabled: Boolean(projectId) && !isMobileRuntime,
+    enabled: Boolean(projectId) && actions.refineStems,
     staleTime: 60_000,
   });
   const vocalMutation = useMutation({
@@ -968,7 +980,7 @@ export function useProjectViewModel() {
     ))) clearVocalSplit(vocalSource.id);
   }, [vocalSource, vocalGroup, vocalSplitGenerations]);
   const nativeDesktopHost = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
-    && !isMobileRuntime && !isWebAudioBackendForced();
+    && mobilePlatform == null && !isWebAudioBackendForced();
   const nativeAudioCapabilitiesQuery = useQuery({
     queryKey: ["native-audio-capabilities"],
     queryFn: getNativeAudioCapabilities,
@@ -1121,44 +1133,36 @@ export function useProjectViewModel() {
       lyricsJob.error_message.startsWith("Whisper Turbo failed verification."))
     ? lyricsJob.error_message
     : null;
-  const mobileGenerationMessage = isMobileRuntime && mobileModelsReady
+  const mobileGenerationMessage = needsDeviceReport && mobileModelsReady
     ? lyricsSetupFailure
       ? lyricsSetupFailure
       : lyricsSetupStopped
         ? "Whisper Turbo setup stopped. Retry downloads the full model from the beginning."
       : whisperModelStatus === "ready"
       ? "Whisper Turbo · Verified full model ready offline."
+      : whisperModelStatus === "unchecked"
+        ? "Whisper Turbo · First use may download the model. Once verified, it works offline."
       : whisperModelStatus === "download-required"
-        ? "Whisper Turbo · Full 1.62 GB model download required. Installs once, then works offline."
+        ? "Whisper Turbo · Full model download required. Once verified, it works offline."
         : whisperModelStatus === "corrupt"
-          ? "Whisper Turbo failed verification. Repair downloads and verifies the full 1.62 GB model again."
+          ? "Whisper Turbo failed verification. Retry to download and verify the full model again."
           : "Whisper Turbo is unavailable in this build."
     : null;
   const mobileAdvancedAnalysisUnavailable =
-    isMobileRuntime && mobileModelsReady &&
+    needsDeviceReport && mobileModelsReady &&
     defaultBeatAnalysisBackend === "beat-this" &&
-    (mobileCapabilities?.platform !== "android" || mobileCapabilities.beatThisAvailable !== true);
-  const mobileBeatAnalysisMessage = !isMobileRuntime || !mobileModelsReady
+    !support.analyze;
+  const mobileBeatAnalysisMessage = !needsDeviceReport || !mobileModelsReady
     ? null
     : defaultBeatAnalysisBackend === "built-in"
       ? "Basic analysis · Key and tuning; tempo and beat timing unavailable on Android."
       : mobileAdvancedAnalysisUnavailable
         ? "Advanced Beat Analysis is unavailable on this device. Choose Built-in Beat Analysis in Settings."
-        : mobileCapabilities?.beatThisModelStatus === "ready"
-          ? "Advanced analysis · Verified 9.4 MB model ready offline."
-          : mobileCapabilities?.beatThisModelStatus === "corrupt"
-            ? "Advanced analysis · Model repair and verification will run on next use."
-            : "Advanced analysis · Verified 9.4 MB model downloads on first use.";
-  const canAnalyze =
-    !projectEditLocked && mobileModelsReady &&
-    (!isMobileRuntime || mobileCapabilities?.analysisAvailable === true) &&
-    !mobileAdvancedAnalysisUnavailable;
-  const canGenerateLyrics =
-    !projectEditLocked && mobileModelsReady &&
-    (!isMobileRuntime || whisperModelStatus !== "unavailable");
-  const canGenerateStems =
-    !projectEditLocked &&
-    (!isMobileRuntime || mobileCapabilities?.stemSeparationAvailable === true);
+        : `Advanced analysis · ${mobileAnalysisModelDescription(mobileCapabilities?.beatThisModelStatus)}`;
+  const sourceReady = Boolean(sourceArtifact) && !projectEditLocked && mobileModelsReady;
+  const canAnalyze = sourceReady && support.analyze;
+  const canGenerateLyrics = sourceReady && support.lyrics;
+  const canGenerateStems = !projectEditLocked && mobileModelsReady && support.stems;
   const hasSectionStems = Boolean(sourceArtifact) && [
     "vocal_stem", "drums_stem", "bass_stem", "guitar_stem", "piano_stem", "other_stem",
   ].every((type) => (artifactsQuery.data ?? []).filter((artifact) =>
@@ -1170,31 +1174,34 @@ export function useProjectViewModel() {
     ["pending", "running"].includes(job.status)
       && (job.source_artifact_id == null || job.source_artifact_id === sourceArtifact?.id),
   );
-  const canDetectSections = !projectEditLocked && !isMobileRuntime && hasSectionStems && !sourceStemsBusy;
+  const canDetectSections = sourceReady && actions.sections && support.sections && hasSectionStems && !sourceStemsBusy;
   const mobileBuiltInChordsSelected = defaultChordBackend === "tuneforge-fast";
   const mobileCremaChordsSelected = defaultChordBackend === "crema-advanced";
-  const mobileUnsupportedChordBackend = isMobileRuntime &&
+  const mobileUnsupportedChordBackend = needsDeviceReport &&
     !mobileBuiltInChordsSelected && !mobileCremaChordsSelected;
-  const mobileAdvancedChordsUnavailable = isMobileRuntime && mobileModelsReady && (
+  const mobileAdvancedChordsUnavailable = needsDeviceReport && mobileModelsReady && (
     mobileUnsupportedChordBackend || (mobileCremaChordsSelected &&
-      (mobileCapabilities?.platform !== "android" || mobileCapabilities.cremaAvailable !== true))
+      !support.chords)
   );
-  const mobileChordBackendMessage = !isMobileRuntime || !mobileModelsReady ? null
+  const mobileChordBackendMessage = !needsDeviceReport || !mobileModelsReady ? null
     : mobileBuiltInChordsSelected
       ? "Built-in Chords · Ready on this device."
       : mobileUnsupportedChordBackend
         ? "LV Chordia is unavailable on this device/build — choose Built-in Chords."
         : mobileAdvancedChordsUnavailable
           ? "Advanced Chords — Crema is unavailable on this device/build — choose Built-in Chords."
-          : mobileCapabilities?.cremaModelStatus === "ready"
-            ? "Advanced Chords — Crema · Verified and ready offline."
-            : mobileCapabilities?.cremaModelStatus === "corrupt"
-              ? "Advanced Chords — Crema · Repair and verification run on next use."
-              : "Advanced Chords — Crema · Installs and verifies on first use (2.1 MB download unless bundled).";
-  const canGenerateChords = !projectEditLocked && mobileModelsReady && (!isMobileRuntime ||
-    (mobileCremaChordsSelected
-      ? !mobileAdvancedChordsUnavailable
-      : mobileBuiltInChordsSelected && mobileCapabilities?.basicChordsAvailable === true));
+          : `Advanced Chords — Crema · ${mobileAnalysisModelDescription(mobileCapabilities?.cremaModelStatus)}`;
+  const canGenerateChords = sourceReady && support.chords;
+  const practiceAction = (canGenerate: boolean, supported: boolean) => {
+    if (canGenerate) return "generate" as const;
+    if (mobileCapabilities?.platform === "android" && mobileModelsReady && !supported) return "sync" as const;
+    return "project" as const;
+  };
+  const practiceAvailability = {
+    lyrics: practiceAction(canGenerateLyrics, support.lyrics),
+    chords: practiceAction(canGenerateChords, support.chords),
+    stems: practiceAction(canGenerateStems, support.stems),
+  };
   const currentKeyValue = sourceKeyOverride ? serializeKey(sourceKeyOverride) : "auto";
   const hasVisibleStems = visibleStemArtifacts.length > 0;
   const stemErrorMessage =
@@ -1340,7 +1347,7 @@ export function useProjectViewModel() {
     ? practiceModeFallbackCopy(
         practiceModeFallbackLane,
         practiceModeFallbackLane === "lyrics" ? lyricsPracticeStatus : chordsPracticeStatus,
-        isMobileRuntime,
+        practiceAvailability[practiceModeFallbackLane] !== "sync",
       )
     : null;
   const lyricsLanguageMetadata = formatLyricsLanguageMetadata(lyricsQuery.data);
@@ -1822,7 +1829,7 @@ export function useProjectViewModel() {
   }
 
   async function handleLyricsAction() {
-    if (!mobileModelsReady) return;
+    if (lyricsMutation.isPending || isLyricsRunning) return;
     if (projectEditLocked) {
       return;
     }
@@ -1854,33 +1861,7 @@ export function useProjectViewModel() {
       return;
     }
 
-    const requiresModelSetup = isMobileRuntime
-      && (whisperModelStatus === "download-required" || whisperModelStatus === "corrupt");
-
-    if (requiresModelSetup) {
-      const setupAction = hasExistingLyrics ? "refresh lyrics" : "generate lyrics";
-      const setupCopy = whisperModelStatus === "corrupt"
-        ? `TuneForge will download and verify the full 1.62 GB model again, then ${setupAction}.`
-        : `TuneForge will download and verify the full 1.62 GB model, then ${setupAction}. Once installed, lyrics work offline.`;
-      const replacementCopy = hasExistingLyrics
-        ? lyricsQuery.data?.has_user_edits
-          ? " This replaces the current transcript and discards your edits, including accepted tab suggestions."
-          : " This replaces the current transcript and clears the current tab import."
-        : "";
-      const approved = await confirm(`${setupCopy}${replacementCopy}`, {
-        title: whisperModelStatus === "corrupt" ? "Repair Whisper Turbo?" : "Download Whisper Turbo?",
-        kind: "warning",
-        okLabel: whisperModelStatus === "corrupt"
-          ? hasExistingLyrics ? "Repair & Refresh" : "Repair & Generate"
-          : hasExistingLyrics ? "Download & Refresh" : "Download & Generate",
-        cancelLabel: "Cancel",
-      });
-      if (!approved) {
-        return;
-      }
-    }
-
-    if (hasExistingLyrics && !requiresModelSetup) {
+    if (hasExistingLyrics) {
       const approved = await confirm(
         lyricsQuery.data?.has_user_edits
           ? "Refresh lyrics? This replaces the current transcript and discards your edits, including accepted tab suggestions."
@@ -1948,7 +1929,7 @@ export function useProjectViewModel() {
 
   async function handleRefineVocalsAction() {
     const capabilities = vocalCapabilitiesQuery.data;
-    if (projectEditLocked || isMobileRuntime || !vocalGroup || !capabilities?.available || isVocalRunning || isStemRunning) return;
+    if (projectEditLocked || !actions.refineStems || !vocalGroup || !capabilities?.available || isVocalRunning || isStemRunning) return;
     if (!capabilities.cached) {
       const size = (capabilities.download_bytes / 1e9).toFixed(2);
       const approved = await confirm(
@@ -1961,7 +1942,7 @@ export function useProjectViewModel() {
   }
 
   async function handleDeleteVocalSplit() {
-    if (!vocalGroup?.children.length || isDeleteStemDisabled || isMobileRuntime) return;
+    if (!vocalGroup?.children.length || isDeleteStemDisabled || !actions.refineStems) return;
     const approved = await confirm(
       "Delete Lead and Backing from this vocal split?",
       { title: "Delete refined vocals", kind: "warning", okLabel: "Delete Parts", cancelLabel: "Cancel" },
@@ -2112,9 +2093,9 @@ export function useProjectViewModel() {
       return;
     }
     const approved = await confirm(
-      isMobileRuntime
-        ? "Delete this practice mix and its stem tracks? Rebuilding stems later requires GPU acceleration on this device."
-        : "Delete this practice mix and its stem tracks? Rebuilding stems later may take longer on CPU-only desktops.",
+      canGenerateStems
+        ? "Delete this practice mix and its stem tracks? Rebuilding stems later may take longer on CPU-only desktops."
+        : "Delete this practice mix and its stem tracks? Stem generation is unavailable on this device.",
       {
         title: "Delete practice mix",
         kind: "warning",
@@ -2764,10 +2745,7 @@ export function useProjectViewModel() {
     if (!activeElement || !lyricsContent) {
       return;
     }
-    const lyricsContainer = verticalPracticeScrollContainer(
-      lyricsContent,
-      isMobileRuntime,
-    );
+    const lyricsContainer = verticalPracticeScrollContainer(lyricsContent);
     const containerRect = lyricsContainer.getBoundingClientRect();
     const elementRect = activeElement.getBoundingClientRect();
     const centerOffset =
@@ -2798,7 +2776,6 @@ export function useProjectViewModel() {
     displayedLyrics,
     isEditingLyrics,
     isPlaying,
-    isMobileRuntime,
     hasTimedLyricsTranscript,
     lyricsFollowEnabled,
     playbackDisplayMode,
@@ -2824,10 +2801,7 @@ export function useProjectViewModel() {
     if (!activeElement || !leadSheetContent) {
       return;
     }
-    const leadSheetContainer = verticalPracticeScrollContainer(
-      leadSheetContent,
-      isMobileRuntime,
-    );
+    const leadSheetContainer = verticalPracticeScrollContainer(leadSheetContent);
     const containerRect = leadSheetContainer.getBoundingClientRect();
     const elementRect = activeElement.getBoundingClientRect();
     const centerOffset =
@@ -2857,7 +2831,6 @@ export function useProjectViewModel() {
     hasTimedLyricsTranscript,
     isEditingLyrics,
     isPlaying,
-    isMobileRuntime,
     lyricsFollowEnabled,
     playbackDisplayMode,
   ]);
@@ -3171,7 +3144,10 @@ export function useProjectViewModel() {
     isEditingLyrics,
     isTabImportOpen,
     isLyricsRunning,
-    isMobileRuntime,
+    actions,
+    sectionsUnavailableReason: engineReports.stems?.sections_unavailable_reason,
+    processingSupport: support,
+    practiceAvailability,
     isIOSRuntime,
     isPlaying,
     isFetchingNextProjectHistoryJobsPage: terminalProjectJobsQuery.isFetchingNextPage,

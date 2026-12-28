@@ -14,10 +14,11 @@ import {
 import { isThemeVariableName, type ThemeOverrides } from "./themeTokens";
 
 export const SETTINGS_SNAPSHOT_KIND = "tuneforge.settings";
-export const SETTINGS_SNAPSHOT_VERSION = 5;
+export const SETTINGS_SNAPSHOT_VERSION = 6;
 const SETTINGS_PARSE_ERROR = "Could not parse the settings file.";
 const SETTINGS_UNSUPPORTED_ERROR = "Unsupported settings file.";
 const REQUIRED_PREFERENCE_KEYS = [
+  "autoProcessImports",
   "appOutputGain",
   "appOutputMuted",
   "defaultOutputDeviceId",
@@ -97,7 +98,7 @@ function validateExportedAt(value: unknown): asserts value is string {
   requireSupported(Number.isFinite(Date.parse(value)));
 }
 
-function validatePreferences(value: unknown, version: 1 | 2 | 3 | 4 | 5): UiPreferences {
+function validatePreferences(value: unknown, version: 1 | 2 | 3 | 4 | 5 | 6): UiPreferences {
   requireSupported(isRecord(value));
   for (const key of REQUIRED_PREFERENCE_KEYS) {
     if (
@@ -111,6 +112,7 @@ function validatePreferences(value: unknown, version: 1 | 2 | 3 | 4 | 5): UiPref
     ) {
       continue;
     }
+    if (version < 6 && key === "autoProcessImports") continue;
     if (version === 1 && key === "defaultDurableAudioFormat") {
       continue;
     }
@@ -119,6 +121,7 @@ function validatePreferences(value: unknown, version: 1 | 2 | 3 | 4 | 5): UiPref
     }
     requireSupported(hasOwn(value, key));
   }
+  if (version >= 6) requireSupported(typeof value.autoProcessImports === "boolean");
   if (version >= 4) {
     requireSupported(
       typeof value.appOutputGain === "number" && Number.isFinite(value.appOutputGain),
@@ -164,6 +167,7 @@ function validatePreferences(value: unknown, version: 1 | 2 | 3 | 4 | 5): UiPref
   requireSupported(isOneOf(value.defaultTunerVisualMode, ["simple", "wide-arc"]));
   return normalizePreferences({
     ...value,
+    ...(version < 6 ? { autoProcessImports: true } : {}),
     ...(version === 1 ? { defaultDurableAudioFormat: "wav" } : {}),
     ...(version <= 4 ? { defaultOutputDeviceId: null } : {}),
     ...(version <= 3 ? { appOutputGain: 1, appOutputMuted: false } : {}),
@@ -210,7 +214,7 @@ export function parseSettingsSnapshot(text: string): SettingsSnapshot {
   const version = candidate.version;
   if (
     candidate.kind !== SETTINGS_SNAPSHOT_KIND ||
-    (version !== 1 && version !== 2 && version !== 3 && version !== 4 && version !== SETTINGS_SNAPSHOT_VERSION)
+    (version !== 1 && version !== 2 && version !== 3 && version !== 4 && version !== 5 && version !== SETTINGS_SNAPSHOT_VERSION)
   ) {
     throw new Error(SETTINGS_UNSUPPORTED_ERROR);
   }

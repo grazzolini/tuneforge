@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { confirm } from "@tauri-apps/plugin-dialog";
 import { api, type BeatBackendSchema, type ChordBackendSchema, type StemModelSchema } from "../../lib/api";
+import { clientActions } from "../../lib/capabilities";
+import { getRuntimePlatform } from "../../lib/api";
 import { FRONTEND_VERSION_INFO } from "../../lib/buildInfo";
 import { usePackageIdentity } from "../../lib/packageIdentity";
 import { DURABLE_AUDIO_CAPABILITIES_QUERY_KEY } from "../../lib/durableAudio";
@@ -586,7 +588,7 @@ function stemModelOptions(models: StemModelSchema[] | undefined): ChoiceOption<D
       label: model.label,
       description: model.description,
       disabled: !model.available,
-      status: model.available ? `${model.sourceCount} stems` : "Unavailable",
+      status: model.available ? `${model.sourceCount} stems` : model.unavailable_reason ?? "Unavailable",
     }));
 }
 
@@ -650,8 +652,11 @@ function PreferenceToggle({
   onChange: (value: boolean) => void;
   value: boolean;
 }) {
+  const descriptionId = useId();
   return (
     <button
+      aria-label={label}
+      aria-describedby={descriptionId}
       aria-pressed={value}
       className={`settings-toggle${value ? " settings-toggle--active" : ""}`}
       onClick={() => onChange(!value)}
@@ -659,7 +664,7 @@ function PreferenceToggle({
     >
       <span className="settings-toggle__body">
         <strong>{label}</strong>
-        <span>{description}</span>
+        <span id={descriptionId}>{description}</span>
       </span>
       <span className="settings-toggle__state">{value ? "On" : "Off"}</span>
     </button>
@@ -684,6 +689,9 @@ export function SettingsView() {
     defaultProjectWorkspace,
     defaultPlaybackDisplayMode,
     defaultLoopAlignmentMode,
+    autoProcessImports,
+    setAutoProcessImports,
+    engineReports,
     defaultBeatAnalysisBackend,
     defaultChordBackend,
     defaultStemModel,
@@ -746,6 +754,7 @@ export function SettingsView() {
   const normalTauriAudio = tauriRuntime && !webAudioForced;
   const [browserTunerInputDeviceId, setBrowserTunerInputDeviceId] = useBrowserTunerInputDevice(defaultTunerInputDeviceId);
   const tunerInputDeviceId = normalTauriAudio ? defaultTunerInputDeviceId : browserTunerInputDeviceId;
+  const actions = clientActions(getRuntimePlatform() ?? engineReports.mobile?.platform);
   const androidRuntime = isAndroidRuntime();
   useSyncExternalStore(
     subscribePlaybackDiagnostics,
@@ -927,6 +936,7 @@ export function SettingsView() {
           metronomeOutputGain,
           metronomeOutputMuted,
           defaultChordsFollowEnabled,
+          autoProcessImports,
           defaultBeatAnalysisBackend,
           defaultChordBackend,
           defaultLoopAlignmentMode,
@@ -1488,6 +1498,17 @@ export function SettingsView() {
             </div>
           </div>
 
+          {actions.importTracks ? (
+            <div className="settings-toggle-list">
+              <PreferenceToggle
+                description="Queue analysis, chords, stems and lyrics for new songs. Existing projects and jobs stay unchanged."
+                label="Automatically process new imports"
+                onChange={setAutoProcessImports}
+                value={autoProcessImports}
+              />
+            </div>
+          ) : null}
+
           <ChoiceGroup
             description="Choose the backend used when generating tempo and beat timing."
             legend="Default beat analysis"
@@ -1794,6 +1815,10 @@ export function SettingsView() {
           </div>
         </details>
 
+        <p className="subpanel__copy" id="import-settings-replacement">
+          Import Settings replaces your current preferences and theme.
+          {actions.importDownloadNotice ? " Unsupported settings use Android defaults." : null}
+        </p>
         <div className="button-row">
           <button
             className="button button--ghost button--small"
@@ -1805,6 +1830,7 @@ export function SettingsView() {
           </button>
           <button
             className="button button--ghost button--small"
+            aria-describedby="import-settings-replacement"
             disabled={isSnapshotBusy}
             onClick={() => void handleImportSettings()}
             type="button"

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import {
@@ -27,7 +27,10 @@ export function PlaybackPracticeControlsDrawer({
   const dialogRef = useRef<HTMLElement>(null);
   const practiceRailRef = useRef<PlaybackPracticeRailHandle>(null);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
-  const historyMarkerRef = useRef(`practice-controls-${crypto.randomUUID()}`);
+  const dismissFromUi = useCallback(() => {
+    practiceRailRef.current?.flushPendingTempo();
+    onDismiss();
+  }, [onDismiss]);
 
   useEffect(() => {
     if (!open) {
@@ -37,30 +40,36 @@ export function PlaybackPracticeControlsDrawer({
     restoreFocusRef.current = document.activeElement instanceof HTMLElement
       ? document.activeElement
       : null;
-    const marker = historyMarkerRef.current;
-    window.history.pushState(
-      { ...window.history.state, [HISTORY_KEY]: marker },
-      "",
-      window.location.href,
+    const marker = `practice-controls-${crypto.randomUUID()}`;
+    let popped = false;
+    const markDrawer = () => window.history.pushState(
+      { ...window.history.state, [HISTORY_KEY]: marker }, "", window.location.href,
     );
+    markDrawer();
     closeButtonRef.current?.focus();
 
-    const dismissFromUi = () => {
-      practiceRailRef.current?.flushPendingTempo();
-      onDismiss();
-      if (window.history.state?.[HISTORY_KEY] === marker) {
-        window.history.back();
-      }
+    const dismissNestedControl = () => {
+      const trigger = dialogRef.current?.querySelector<HTMLButtonElement>(
+        'button[aria-haspopup="listbox"][aria-expanded="true"], .output-route-row button[aria-expanded="true"]',
+      );
+      if (!trigger) return false;
+      trigger.click();
+      trigger.focus({ preventScroll: true });
+      return true;
     };
     const handlePopState = () => {
-      practiceRailRef.current?.flushPendingTempo();
-      onDismiss();
+      if (dismissNestedControl()) {
+        if (window.history.state?.[HISTORY_KEY] !== marker) markDrawer();
+        return;
+      }
+      popped = true;
+      dismissFromUi();
     };
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key === "Escape") {
         if (event.defaultPrevented) return;
         event.preventDefault();
-        dismissFromUi();
+        if (!dismissNestedControl()) dismissFromUi();
         return;
       }
       if (event.key !== "Tab") {
@@ -95,23 +104,23 @@ export function PlaybackPracticeControlsDrawer({
     return () => {
       window.removeEventListener("popstate", handlePopState);
       document.removeEventListener("keydown", handleKeyDown);
+      // A layout change can close the drawer without a button or Back event.
+      if (!popped && window.history.state?.[HISTORY_KEY] === marker) {
+        window.history.back();
+      }
       const restoreTarget = restoreFocusRef.current;
-      window.setTimeout(() => restoreTarget?.focus(), 0);
+      window.setTimeout(() => {
+        if (document.querySelector("[data-mobile-practice-controls='open']")) return;
+        const target = restoreTarget?.isConnected ? restoreTarget
+          : document.querySelector<HTMLElement>("[data-practice-controls-variant='desktop']");
+        target?.focus({ preventScroll: true });
+      }, 0);
     };
-  }, [onDismiss, open]);
+  }, [dismissFromUi, open]);
 
   if (!open) {
     return null;
   }
-
-  const marker = historyMarkerRef.current;
-  const dismissFromUi = () => {
-    practiceRailRef.current?.flushPendingTempo();
-    onDismiss();
-    if (window.history.state?.[HISTORY_KEY] === marker) {
-      window.history.back();
-    }
-  };
 
   return createPortal(
     <div className="mobile-practice-controls-layer" data-mobile-practice-controls="open">

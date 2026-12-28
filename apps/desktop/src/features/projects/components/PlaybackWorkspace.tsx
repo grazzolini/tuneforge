@@ -5,9 +5,11 @@ import { PlaybackTransport } from "./PlaybackTransport";
 import { useProjectViewModelContext } from "./useProjectViewModelContext";
 
 export function PlaybackWorkspace({
+  drawerLayout,
   onClosePracticeControls,
   practiceControlsOpen,
 }: {
+  drawerLayout: boolean;
   onClosePracticeControls: () => void;
   practiceControlsOpen: boolean;
 }) {
@@ -16,8 +18,7 @@ export function PlaybackWorkspace({
     handleSeekTo,
     handleResetPlaybackTempo,
     handleTogglePlaybackLoop,
-    isMobileRuntime,
-    isIOSRuntime,
+    actions,
     isPlaying,
     loopRange,
     loopStatusMessage,
@@ -41,12 +42,12 @@ export function PlaybackWorkspace({
 
   return (
     <div className={`playback-workspace playback-workspace--practice${isPlaying ? " playback-workspace--focus" : ""}`}>
-      {!isMobileRuntime ? <PlaybackPracticeRail /> : null}
-      {!isIOSRuntime ? <PlaybackPracticeSurface /> : null}
+      {!drawerLayout ? <PlaybackPracticeRail /> : null}
+      {actions.practiceTimeline ? <PlaybackPracticeSurface /> : null}
       <div className="panel playback-transport-dock" ref={playbackTransportRef}>
         <PlaybackTransport
           compact
-          mobile={isMobileRuntime}
+          mobile={actions.appBar && drawerLayout}
           isPlaying={isPlaying}
           loopRange={loopRange}
           loopStatusMessage={loopStatusMessage}

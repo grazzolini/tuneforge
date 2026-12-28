@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -35,9 +36,25 @@ from app.runtime_status import JobRuntimeEvent
 from app.services.audio_working import materialize_pcm_wav
 from app.services.metadata import extract_audio_metadata
 from app.services.paths import project_root, project_stems_dir
+from app.services.runtime_capabilities import unqualified_windows_engine, windows_cpu_only
 from app.services.stem_models import DEFAULT_STEM_MODEL_ID, SIX_STEM_SOURCES, model_output_artifact_type
 from app.services.stems import resolve_stem_source_artifact
 from app.utils.model_cache import sha256_file
+
+
+def sections_unavailable_reason() -> str | None:
+    if get_settings().runtime_platform in {"android", "ios", "mobile"}:
+        return "Section detection is available on desktop only."
+    if windows_cpu_only():
+        return unqualified_windows_engine("Section detection")
+    if any(importlib.util.find_spec(name) is None for name in ("torch", "allin1_infer", "omegaconf")):
+        return "Section detection requires the desktop All-In-One inference dependencies."
+    return None
+
+
+def require_section_detection() -> None:
+    if reason := sections_unavailable_reason():
+        raise AppError("SECTIONS_UNAVAILABLE", reason, status_code=409)
 
 
 def has_detected_sections(session: Session, project_id: str) -> bool:
@@ -53,8 +70,7 @@ def _digest(value: object) -> str:
 
 
 def section_inputs(session: Session, project: Project, *, hash_files: bool = True) -> dict[str, Any]:
-    if get_settings().runtime_platform in {"android", "ios", "mobile"}:
-        raise AppError("SECTIONS_UNAVAILABLE", "Section detection is available on desktop only.", status_code=409)
+    require_section_detection()
     source = resolve_stem_source_artifact(session, project=project, source_artifact_id=None)
     artifacts = list(session.scalars(select(Artifact).where(Artifact.project_id == project.id)))
     stems: dict[str, Artifact] = {}

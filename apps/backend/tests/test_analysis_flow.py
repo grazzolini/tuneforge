@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -260,11 +261,25 @@ def test_reanalysis_records_independent_analysis_revision_with_provenance(
     assert second_payload["estimated_key"] == "D minor"
 
 
+@pytest.mark.parametrize(
+    ("requested", "available", "expected"),
+    [
+        ("beat-this", True, "beat-this"),
+        ("built-in", True, "built-in"),
+        (None, True, "beat-this"),
+        (None, False, "built-in"),
+    ],
+)
 def test_project_import_carries_beat_backend_to_initial_analysis_job(
     client,
     sample_audio_file: Path,
-    monkeypatch,
-):
+    monkeypatch: pytest.MonkeyPatch,
+    requested: str | None,
+    available: bool,
+    expected: str,
+) -> None:
+    monkeypatch.setattr("app.services.beat_backends.windows_cpu_only", lambda: False)
+    monkeypatch.setattr("app.services.beat_backends.beat_this_dependency_status", lambda: (available, None))
     enqueued: list[str] = []
     monkeypatch.setattr(client.app.state.job_runner, "enqueue", enqueued.append)
 
@@ -273,7 +288,7 @@ def test_project_import_carries_beat_backend_to_initial_analysis_job(
         json={
             "source_path": str(sample_audio_file),
             "copy_into_project": False,
-            "beat_backend": "beat-this",
+            **({"beat_backend": requested} if requested else {}),
         },
     )
 
@@ -282,9 +297,40 @@ def test_project_import_carries_beat_backend_to_initial_analysis_job(
     with SessionLocal() as session:
         jobs = list(session.scalars(select(Job).where(Job.project_id == project_id)))
     analyze_job = next(job for job in jobs if job.type == "analyze")
-    assert analyze_job.payload_json["beat_backend"] == "beat-this"
+    assert analyze_job.payload_json["beat_backend"] == expected
     assert analyze_job.payload_json["beat_input"] == "source"
     assert analyze_job.id in enqueued
+
+
+def test_explicit_beat_this_import_keeps_playable_audio_when_dependency_is_missing(
+    client, sample_audio_file: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("app.services.beat_backends.windows_cpu_only", lambda: False)
+    monkeypatch.setitem(sys.modules, "beat_this", None)
+    assert client.get("/api/v1/beat-backends").json()["recommended_backend"] == "built-in"
+    runner = client.app.state.job_runner
+    enqueued: list[str] = []
+    monkeypatch.setattr(runner, "enqueue", enqueued.append)
+    response = client.post("/api/v1/projects/import", json={
+        "source_path": str(sample_audio_file), "beat_backend": "beat-this",
+    })
+    assert response.status_code == 200
+    project_id = response.json()["project"]["id"]
+    jobs = client.get("/api/v1/jobs", params={"project_id": project_id}).json()["jobs"]
+    analysis = next(job for job in jobs if job["type"] == "analyze")
+    assert analysis["beat_backend"] == "beat-this"
+    assert analysis["id"] in enqueued
+
+    runner._execute_job(analysis["id"])
+    failed = client.get(f"/api/v1/jobs/{analysis['id']}").json()["job"]
+    assert failed["status"] == "failed"
+    assert failed["error_message"] == "Install the optional advanced-beats dependency to use Advanced Beat Analysis."
+    assert client.get(f"/api/v1/projects/{project_id}/analysis").json()["analysis"] is None
+    artifacts = client.get(f"/api/v1/projects/{project_id}/artifacts").json()["artifacts"]
+    source = next(artifact for artifact in artifacts if artifact["type"] == "source_audio")
+    stream = client.get(f"/api/v1/artifacts/{source['id']}/stream")
+    assert stream.status_code == 200
+    assert stream.content.startswith(b"RIFF")
 
 
 def test_analysis_uses_beat_this_backend_when_requested(

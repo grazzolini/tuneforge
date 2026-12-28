@@ -465,6 +465,61 @@ def test_pruning_stem_artifacts_records_tombstones(tmp_path: Path) -> None:
         }
 
 
+def test_import_without_processing_skips_engines_and_preserves_playback(
+    client, sample_audio_file: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("app.services.jobs.resolve_chord_backend", lambda *_: pytest.fail("selected engine"))
+    monkeypatch.setattr(client.app.state.job_runner, "enqueue", lambda _: pytest.fail("automatic job"))
+    response = client.post("/api/v1/projects/import", json={
+        "source_path": str(sample_audio_file), "auto_process": False,
+    })
+    project = response.json()["project"]
+    assert Path(project["imported_path"]).is_file()
+    with SessionLocal() as session:
+        assert list(session.scalars(select(Job))) == []
+    assert client.post("/api/v1/projects/import", json={"source_path": str(sample_audio_file)}).status_code == 409
+
+
+@pytest.mark.parametrize("selection", [{}, {"beat_backend": "beat-this"}], ids=["recommended", "explicit"])
+def test_windows_cpu_profile_uses_qualified_catalog_for_import_and_manual_actions(
+    client, sample_audio_file: Path, monkeypatch: pytest.MonkeyPatch, selection: dict[str, str],
+) -> None:
+    monkeypatch.setenv("TUNEFORGE_RUNTIME_PLATFORM", "windows")
+    monkeypatch.setattr("app.services.beat_backends.beat_this_dependency_status", lambda: (True, None))
+    get_settings.cache_clear()
+    enqueued: list[str] = []
+    monkeypatch.setattr(client.app.state.job_runner, "enqueue", enqueued.append)
+    for kind, builtin in (("beat", "built-in"), ("chord", "tuneforge-fast")):
+        report = client.get(f"/api/v1/{kind}-backends").json()
+        assert report["recommended_backend"] == builtin
+        assert [item["id"] for item in report["backends"] if item["available"]] == [builtin]
+        assert all("Windows" in item["unavailable_reason"] for item in report["backends"] if not item["available"])
+    stems = client.get("/api/v1/stem-models").json()
+    assert "Windows" in stems["sections_unavailable_reason"]
+    assert [item["id"] for item in stems["models"] if item["available"]] == ["htdemucs_6s"]
+    result = client.post("/api/v1/projects/import", json={"source_path": str(sample_audio_file), **selection})
+    assert result.status_code == 200
+    project_id = result.json()["project"]["id"]
+    with SessionLocal() as session:
+        jobs = [session.get(Job, job_id) for job_id in enqueued]
+        assert [job.type for job in jobs] == ["analyze", "stems", "chords", "lyrics"]
+        assert jobs[0].payload_json["beat_backend"] == "built-in"
+        assert jobs[1].payload_json["stem_model"] == "htdemucs_6s"
+        assert jobs[2].payload_json["backend"] == "tuneforge-fast"
+    for action, body in (
+        ("analyze", {"beat_backend": "beat-this"}),
+        ("chords", {"backend": "crema-advanced"}),
+        ("stems", {"stem_model": "htdemucs_ft"}),
+        ("sections/detect", {}),
+    ):
+        assert client.post(f"/api/v1/projects/{project_id}/{action}", json=body).status_code == 409
+    assert client.post("/api/v1/jobs/bulk", json={"job_type": "sections"}).status_code == 409
+    bulk = client.post("/api/v1/jobs/bulk", json={"job_type": "analyze", "beat_backend": "beat-this"})
+    assert bulk.status_code == 409
+    assert bulk.json()["error"]["code"] == "BEAT_BACKEND_UNAVAILABLE"
+    assert len(enqueued) == 4
+
+
 def test_import_project_enqueues_source_processing_after_stems(
     client,
     sample_chord_audio_file: Path,

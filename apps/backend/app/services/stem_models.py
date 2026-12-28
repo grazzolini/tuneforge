@@ -12,6 +12,7 @@ from app.dependency_diagnostics import (
 )
 from app.engines.demucs_cache import LEGACY_DEMUCS_MIGRATION, validate_demucs_model_repo
 from app.errors import AppError
+from app.services.runtime_capabilities import unqualified_windows_engine, windows_cpu_only
 from app.utils.model_bundle import demucs_model_bundle_repo
 
 DEFAULT_STEM_MODEL_ID = "htdemucs_6s"
@@ -113,8 +114,7 @@ def resolve_stem_model(
 ) -> StemModelDefinition:
     model_id = resolve_stem_model_id(requested_model)
     model = STEM_MODELS[model_id]
-    availability = stem_model_availability(model_id)
-    if require_available and not availability.available:
+    if require_available and not (availability := stem_model_availability(model_id)).available:
         raise dependency_diagnostic_error(
             "STEM_MODEL_UNAVAILABLE",
             availability.unavailable_reason or f"{model.label} is unavailable.",
@@ -143,22 +143,29 @@ def resolve_stem_model_id(requested_model: str | None) -> str:
     configured = _ALIASES.get(get_settings().stem_model, DEFAULT_STEM_MODEL_ID)
     if configured == "default":
         configured = DEFAULT_STEM_MODEL_ID
+    if windows_cpu_only():
+        return DEFAULT_STEM_MODEL_ID
     return configured if configured in STEM_MODELS else DEFAULT_STEM_MODEL_ID
 
 
-def stem_model_availability(model_id: str) -> StemModelAvailability:
+def stem_runtime_support(model_id: str) -> StemModelAvailability:
+    if model_id != DEFAULT_STEM_MODEL_ID and windows_cpu_only():
+        return StemModelAvailability(False, unqualified_windows_engine("Two-stem Demucs"))
     if get_settings().runtime_platform in {"android", "ios", "mobile"}:
         return StemModelAvailability(False, "stem separation is disabled on mobile")
 
+    if importlib.util.find_spec("demucs_infer") is None:
+        return StemModelAvailability(
+            False, "Demucs is unavailable, so TuneForge cannot separate stems.", DEMUCS_DEPENDENCY_REMEDIATION
+        )
+    return StemModelAvailability(True)
+
+
+def stem_model_availability(model_id: str) -> StemModelAvailability:
+    support = stem_runtime_support(model_id)
     repo = configured_stem_model_repo()
-    if repo is None:
-        if importlib.util.find_spec("demucs_infer") is None:
-            return StemModelAvailability(
-                False,
-                "Demucs is unavailable, so TuneForge cannot separate stems.",
-                DEMUCS_DEPENDENCY_REMEDIATION,
-            )
-        return StemModelAvailability(True)
+    if not support.available or repo is None:
+        return support
     if not repo.is_dir():
         return _demucs_cache_unavailable(
             "Bundled Demucs model assets are missing, so TuneForge cannot separate stems.",
@@ -174,12 +181,6 @@ def stem_model_availability(model_id: str) -> StemModelAvailability:
         return _demucs_cache_unavailable(
             f"Bundled {model_id} model cache is {cache_status}.",
             cache_status=cache_status,
-        )
-    if importlib.util.find_spec("demucs_infer") is None:
-        return StemModelAvailability(
-            False,
-            "Demucs is unavailable, so TuneForge cannot separate stems.",
-            DEMUCS_DEPENDENCY_REMEDIATION,
         )
     return StemModelAvailability(True)
 

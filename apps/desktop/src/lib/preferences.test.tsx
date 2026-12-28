@@ -10,12 +10,18 @@ import {
 function PreferenceProbe() {
   const {
     defaultDurableAudioFormat,
+    setDefaultStemModel,
+    defaultBeatAnalysisBackend,
+    defaultChordBackend,
+    defaultStemModel,
     resetAudioStoragePreferences,
     setDefaultDurableAudioFormat,
   } = usePreferences();
   return (
     <>
       <output>{defaultDurableAudioFormat}</output>
+      <output>{[defaultBeatAnalysisBackend, defaultChordBackend, defaultStemModel].join("/")}</output>
+      <button onClick={() => setDefaultStemModel("htdemucs_ft")} type="button">Choose two stems</button>
       <button onClick={() => setDefaultDurableAudioFormat("flac")} type="button">Set FLAC</button>
       <button onClick={resetAudioStoragePreferences} type="button">Reset audio</button>
     </>
@@ -24,6 +30,28 @@ function PreferenceProbe() {
 
 describe("durable audio preferences", () => {
   beforeEach(() => window.localStorage.clear());
+
+  it("retains per-engine defaults across a restart before catalogs resolve", async () => {
+    const user = userEvent.setup();
+    const key = "tuneforge.ui-preferences";
+    const first = render(<PreferencesProvider><PreferenceProbe /></PreferencesProvider>);
+    expect(screen.getByText("beat-this/crema-advanced/htdemucs_6s")).toBeInTheDocument();
+    expect(JSON.parse(window.localStorage.getItem(key)!)).not.toHaveProperty("defaultBeatAnalysisBackend");
+    await user.click(screen.getByRole("button", { name: "Choose two stems" }));
+    first.unmount();
+    const pending = render(<PreferencesProvider><PreferenceProbe /></PreferencesProvider>);
+    expect(JSON.parse(window.localStorage.getItem(key)!)).not.toHaveProperty("defaultChordBackend");
+    pending.rerender(<PreferencesProvider reports={{
+      beats: { recommended_backend: "built-in", backends: [] },
+      chords: { recommended_backend: "tuneforge-fast", backends: [] },
+      stems: { models: [] },
+    }}><PreferenceProbe /></PreferencesProvider>);
+    expect(screen.getByText("built-in/tuneforge-fast/htdemucs_ft")).toBeInTheDocument();
+    expect(JSON.parse(window.localStorage.getItem(key)!)).toMatchObject({
+      defaultBeatAnalysisBackend: "built-in", defaultChordBackend: "tuneforge-fast",
+      defaultStemModel: "htdemucs_ft",
+    });
+  });
 
   it("normalizes missing and invalid values to WAV", () => {
     expect(normalizePreferences({}).defaultDurableAudioFormat).toBe("wav");

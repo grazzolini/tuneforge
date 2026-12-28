@@ -1862,6 +1862,7 @@ const {
   });
   const mockImportProject = vi.fn(async (body: {
     source_path: string;
+    auto_process?: boolean;
     display_name?: string | null;
     beat_backend?: string | null;
     chord_backend?: string | null;
@@ -1909,6 +1910,7 @@ const {
         created_at: createdAt,
       },
     ];
+    if (body.auto_process === false) return { project: clone(project) };
     const selectedStemModel = body.stem_model === "htdemucs_ft" ? "htdemucs_ft" : "htdemucs_6s";
     state.jobs.unshift(
       makeMockJob({

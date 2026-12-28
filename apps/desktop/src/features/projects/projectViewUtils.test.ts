@@ -631,10 +631,13 @@ describe("dependency diagnostic formatting", () => {
     "Whisper Turbo could not reach the download server. Check your connection; retry starts from the beginning.",
     "Whisper Turbo could not establish a secure download connection. Check the device date and network security; retry starts from the beginning.",
     "Whisper Turbo setup failed. Retry downloads and verifies the full model from the beginning.",
+    "Whisper Turbo failed verification. Retry to download and verify the full model again.",
   ])("keeps Android Whisper setup recovery without desktop dependency advice for %s", (message) => {
     const formatted = formatJobErrorMessage(message, testJob({ type: "lyrics" }));
     expect(formatted).toContain(message);
     expect(formatted).not.toContain("Install local backend lyrics dependencies");
+    expect(formatted).not.toContain("Run setup with model prewarm enabled");
+    expect(formatted).not.toContain("Re-run local setup");
   });
 
   it("keeps non-dependency job errors unchanged", () => {
@@ -645,14 +648,14 @@ describe("dependency diagnostic formatting", () => {
 
   it("hides the Advanced Beat Analysis persistence code", () => {
     expect(formatJobErrorMessage(
-      "ADVANCED_BEAT_BACKEND_FAILED: Not enough free space to install Advanced Beat Analysis. Free 9.4 MB, then retry.",
+      "ADVANCED_BEAT_BACKEND_FAILED: Not enough free space to install Advanced Beat Analysis. Free up space on your device and retry.",
       testJob({ type: "analyze" }),
-    )).toBe("Not enough free space to install Advanced Beat Analysis. Free 9.4 MB, then retry.");
+    )).toBe("Not enough free space to install Advanced Beat Analysis. Free up space on your device and retry.");
   });
 
   it.each([
-    "Not enough free space to install Advanced Chords. Free 4.3 MB, then retry.",
-    "Advanced Chords needs a one-time 2.1 MB download. Check your connection and retry; after installation, it works offline.",
+    "Not enough free space to install Advanced Chords. Free up space on your device and retry.",
+    "Advanced Chords needs a one-time model download. Check your connection and retry. Once installed, it works offline.",
     "The Advanced Chords model files failed verification. Retry to repair them.",
     "Device storage is unavailable for Advanced Chords. Retry after checking available storage.",
     "The Advanced Chords model or runtime state is incompatible with this app version.",

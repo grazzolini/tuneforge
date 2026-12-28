@@ -11,6 +11,19 @@ import {
   mockInvoke,
   mockConfirm,
   mockGetExportCapabilities,
+  mockGetRuntimePlatform,
+  mockGetMobileCapabilities,
+  mockImportProject,
+  mockOpen,
+  mockSave,
+  mockCreateExport,
+  mockAnalyzeProject,
+  mockCreateLyrics,
+  mockCreateChords,
+  mockCreateStems,
+  mockBulkJobs,
+  mockListStemModels,
+  setStemModels,
   mockListBeatBackends,
   mockListChordBackends,
   queryByAriaKeyLabel,
@@ -674,6 +687,30 @@ describe("Desktop app settings theme", () => {
     expect(screen.getByText(/Microphone capture was interrupted/)).toBeInTheDocument();
   });
 
+  it.each(["desktop", "android"])("saves the automatic import toggle on %s", async (platform) => {
+    const user = userEvent.setup();
+    const name = "Automatically process new imports";
+    const help = "Queue analysis, chords, stems and lyrics for new songs. Existing projects and jobs stay unchanged.";
+    const saved = () => JSON.parse(window.localStorage.getItem("tuneforge.ui-preferences") ?? "{}");
+    if (platform === "android") mockGetRuntimePlatform.mockReturnValue("android");
+
+    const first = renderApp(["/settings"]);
+    const toggle = await screen.findByRole("button", { name, pressed: true });
+    expect(within(toggle).getByText("On")).toBeVisible();
+    expect(toggle).toHaveAccessibleDescription(help);
+    expect(screen.queryByText(/Automatic processing may download/)).not.toBeInTheDocument();
+    await user.click(toggle);
+    expect(saved()).toMatchObject({ autoProcessImports: false });
+    first.unmount();
+
+    renderApp(["/settings"]);
+    const restored = await screen.findByRole("button", { name, pressed: false });
+    expect(within(restored).getByText("Off")).toBeVisible();
+    await user.click(restored);
+    expect(restored).toHaveAttribute("aria-pressed", "true");
+    expect(saved()).toMatchObject({ autoProcessImports: true });
+  });
+
   it("persists playback follow defaults", async () => {
     const user = userEvent.setup();
     renderApp(["/settings"]);
@@ -681,8 +718,11 @@ describe("Desktop app settings theme", () => {
     expect(await screen.findByRole("heading", { name: "Control Room" })).toBeInTheDocument();
 
     const lyricsFollowToggle = screen.getByRole("button", {
-      name: /^Enable lyrics follow by default/,
+      name: "Enable lyrics follow by default",
     });
+    expect(lyricsFollowToggle).toHaveAccessibleDescription(
+      "Start each project with lyrics follow enabled until that project stores its own setting.",
+    );
     const chordsFollowToggle = screen.getByRole("button", {
       name: /^Enable chords follow by default/,
     });
@@ -1204,6 +1244,132 @@ describe("Desktop app settings theme", () => {
     expect(screen.getAllByText("Lyrics + chords").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Advanced Chords — Crema ONNX").length).toBeGreaterThan(0);
     expect(document.documentElement.style.getPropertyValue("--color-bg-app")).toBe("#123456");
+  });
+
+  it("replaces preferences on Android and saves supported choices when Settings is reopened", async () => {
+    const user = userEvent.setup();
+    const key = "tuneforge.ui-preferences";
+    mockGetRuntimePlatform.mockReturnValue("android");
+    mockGetMobileCapabilities.mockResolvedValue({
+      platform: "android", analysisAvailable: true, basicChordsAvailable: true,
+      beatThisAvailable: true, beatThisModelStatus: "download-required",
+      cremaAvailable: true, cremaModelStatus: "corrupt", stemSeparationAvailable: true,
+      whisperAvailable: true, whisperModelStatus: "unchecked",
+      recommendedBeatBackend: "beat-this", recommendedChordBackend: "crema-advanced",
+    });
+    const unsupported = {
+      defaultChordBackend: "lv-chordia-submission", defaultStemModel: "htdemucs_ft",
+      defaultOutputDeviceId: "desktop-out", defaultTunerInputDeviceId: "desktop-in",
+    };
+    const normalized = {
+      defaultChordBackend: "crema-advanced", defaultStemModel: "htdemucs_6s",
+      defaultOutputDeviceId: null, defaultTunerInputDeviceId: null,
+    };
+    window.localStorage.setItem(key, JSON.stringify({ ...DEFAULT_PREFERENCES, ...unsupported, informationDensity: "detailed" }));
+    const contents = JSON.stringify({
+      kind: "tuneforge.settings", exportedAt: "2026-04-18T13:16:00.000Z", version: 6,
+      themePreference: "dark", themeOverrides: {},
+      preferences: { ...DEFAULT_PREFERENCES, ...unsupported, defaultBeatAnalysisBackend: "built-in",
+        defaultDurableAudioFormat: "flac", autoProcessImports: false },
+    });
+    const defaultInvoke = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation(async (command: string, args?: Record<string, unknown>) =>
+      command === "read_settings_snapshot_file" ? contents : defaultInvoke(command, args));
+    try {
+      const first = renderApp(["/settings"]);
+      await waitFor(() => expect(JSON.parse(window.localStorage.getItem(key)!)).toMatchObject(normalized));
+      expect(screen.getByRole("button", { name: "Automatically process new imports", pressed: true })).toBeVisible();
+      const restore = screen.getByRole("button", { name: "Import Settings" });
+      expect(restore).toHaveAccessibleDescription(/replaces your current preferences and theme.*Android defaults/);
+      await user.click(restore);
+      expect(await screen.findByText("Settings imported.")).toBeInTheDocument();
+      first.unmount();
+      renderApp(["/settings"]);
+      expect(await screen.findByRole("button", { name: "Automatically process new imports", pressed: false })).toBeVisible();
+      expect(JSON.parse(window.localStorage.getItem(key)!)).toEqual({
+        ...DEFAULT_PREFERENCES, ...normalized, defaultBeatAnalysisBackend: "built-in",
+        defaultDurableAudioFormat: "flac", autoProcessImports: false,
+      });
+      expect(document.documentElement).toHaveAttribute("data-theme", "dark");
+      expect(mockConfirm).not.toHaveBeenCalled();
+      for (const action of [mockImportProject, mockCreateStems, mockCreateLyrics, mockCreateChords, mockAnalyzeProject, mockBulkJobs]) {
+        expect(action).not.toHaveBeenCalled();
+      }
+    } finally {
+      mockInvoke.mockImplementation(defaultInvoke);
+    }
+  });
+
+  it("uses the catalog stem default on first launch, reset and import, preserving explicit choices", async () => {
+    const user = userEvent.setup();
+    const catalog = await mockListStemModels();
+    setStemModels(catalog.models.map((model) => ({ ...model, default: model.id === "htdemucs_ft" })));
+    const first = renderApp(["/settings"]);
+    const recommended = await screen.findByRole("button", { name: /^2 stems model/ });
+    await waitFor(() => expect(recommended).toHaveAttribute("aria-pressed", "true"));
+    await user.click(screen.getByRole("button", { name: /^Default \(6 stems model\)/ }));
+    first.unmount();
+    renderApp(["/settings"]);
+    expect(await screen.findByRole("button", { name: /^Default \(6 stems model\)/ })).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "Reset Analysis Defaults" }));
+    expect(screen.getByRole("button", { name: /^2 stems model/ })).toHaveAttribute("aria-pressed", "true");
+    mockOpen.mockResolvedValueOnce("/tmp/practice.wav");
+    await user.click(screen.getAllByRole("link", { name: "Library" })[0]);
+    await user.click(await screen.findByRole("button", { name: "Import Track(s)" }));
+    await waitFor(() => expect(mockImportProject).toHaveBeenCalledWith(expect.objectContaining({
+      stem_model: "htdemucs_ft", auto_process: true,
+    })));
+  });
+
+  it("uses the normal desktop client for a Windows 11 x86_64 CPU profile", async () => {
+    const user = userEvent.setup();
+    const listBeats = mockListBeatBackends.getMockImplementation()!;
+    const listChords = mockListChordBackends.getMockImplementation()!;
+    const listStems = mockListStemModels.getMockImplementation()!;
+    const unavailable = { available: false, availability: "unavailable", unavailable_reason: "Unqualified on Windows CPU" };
+    const beats = (await listBeats()).backends.map((item) => item.id === "built-in" ? item : { ...item, ...unavailable });
+    const chords = (await listChords()).backends.map((item) => item.id === "tuneforge-fast" ? item : { ...item, ...unavailable });
+    const models = (await listStems()).models.map((item) => item.id === "htdemucs_6s" ? item : { ...item, ...unavailable });
+    mockListBeatBackends.mockImplementation(async () => ({ recommended_backend: "built-in", backends: beats }));
+    mockListChordBackends.mockImplementation(async () => ({ recommended_backend: "tuneforge-fast", backends: chords }));
+    mockListStemModels.mockImplementation(async () => ({ models, sections_unavailable_reason: "Windows CPU" }));
+    try {
+      renderApp(["/settings"]);
+      const builtin = await screen.findByRole("button", { name: /^Built-in Beat Analysis/ });
+      await waitFor(() => expect(builtin).toHaveAttribute("aria-pressed", "true"));
+      expect(screen.getByRole("button", { name: /^Built-in Chords/ })).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByRole("button", { name: /^Advanced Beat Analysis/ })).toBeDisabled();
+      expect(screen.getByRole("button", { name: /^Advanced Chords/ })).toBeDisabled();
+      expect(screen.getByRole("button", { name: /^2 stems model/ })).toHaveTextContent("Unqualified on Windows CPU");
+      await user.click(screen.getByRole("button", { name: "Reset All Settings" }));
+      expect(builtin).toHaveAttribute("aria-pressed", "true");
+      await user.click(screen.getAllByRole("link", { name: "Library" })[0]);
+      mockOpen.mockResolvedValueOnce("/tmp/cpu-profile.wav");
+      await user.click(await screen.findByRole("button", { name: "Import Track(s)" }));
+      await waitFor(() => expect(mockImportProject).toHaveBeenCalledWith(expect.objectContaining({
+        auto_process: true, beat_backend: "built-in", chord_backend: "tuneforge-fast", stem_model: "htdemucs_6s",
+      })));
+      await screen.findByRole("tab", { name: "Playback" });
+      await user.click(screen.getAllByRole("link", { name: "Library" })[0]);
+      await user.click(await screen.findByRole("link", { name: "Open Demo Song project" }));
+      await user.click(await screen.findByRole("button", { name: "Analyze Track" }));
+      await waitFor(() => expect(mockAnalyzeProject).toHaveBeenCalledWith("proj_123", { beat_backend: "built-in" }));
+      expect(screen.getByRole("button", { name: "Refresh Lyrics" })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Generate Stems" })).toBeEnabled();
+      await user.click(screen.getByRole("tab", { name: "Playback" }));
+      await user.click(screen.getByRole("button", { name: "Play playback" }));
+      await user.click(await screen.findByRole("button", { name: "Pause playback" }));
+      await user.click(screen.getByRole("tab", { name: "Project" }));
+      await user.click(screen.getByRole("tab", { name: "Export" }));
+      mockSave.mockResolvedValueOnce("/tmp/demo.wav");
+      await user.click(await screen.findByRole("button", { name: "Export 1 file" }));
+      await waitFor(() => expect(mockCreateExport).toHaveBeenCalledTimes(1));
+      expect(mockSave).toHaveBeenCalledOnce();
+    } finally {
+      mockListBeatBackends.mockImplementation(listBeats);
+      mockListChordBackends.mockImplementation(listChords);
+      mockListStemModels.mockImplementation(listStems);
+    }
   });
 
   it("confirms a lossy desktop snapshot before atomically applying it", async () => {

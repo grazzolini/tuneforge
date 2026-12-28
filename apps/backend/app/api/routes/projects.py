@@ -5,7 +5,6 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.pagination import PaginationQuery, pagination_metadata
-from app.config import get_settings
 from app.dependencies import get_db, get_job_runner
 from app.engines.audio_encoding import require_encoding_available
 from app.models import AnalysisResult, Artifact, ChordTimeline, LyricsTranscript
@@ -45,9 +44,8 @@ from app.schemas import (
     VocalSubstemsRequest,
 )
 from app.services.artifacts import delete_project_artifact, drum_substem_file_integrity
-from app.services.chord_backends import FAST_CHORD_BACKEND_ID, ChordDetectionBackend, resolve_chord_backend
 from app.services.drum_substems import delete_drum_substem_set
-from app.services.jobs import create_project_activity_job
+from app.services.jobs import create_import_jobs, create_project_activity_job
 from app.services.lyrics import update_project_lyrics
 from app.services.projects import (
     delete_project,
@@ -58,8 +56,6 @@ from app.services.projects import (
     update_project,
 )
 from app.services.section_detection import has_detected_sections, section_inputs
-from app.services.stem_models import DEFAULT_STEM_MODEL_ID, resolve_stem_model
-from app.services.stems import resolve_stem_source_artifact
 from app.services.tabs import (
     apply_tab_suggestions,
     create_tab_import,
@@ -70,18 +66,6 @@ from app.services.transformations import prepare_export_job_payload
 from app.services.vocal_substems import delete_vocal_substem_set, vocal_substem_file_integrity
 
 router = APIRouter(prefix="/projects", tags=["projects"])
-
-
-def _resolve_import_chord_backend(
-    requested_backend: str | None,
-    backend_fallback_from: str | None,
-) -> tuple[ChordDetectionBackend, str | None]:
-    selected_backend = resolve_chord_backend(requested_backend, require_available=False)
-    availability = selected_backend.availability()
-    if availability.available:
-        return selected_backend, backend_fallback_from
-    fallback_backend = resolve_chord_backend(FAST_CHORD_BACKEND_ID, require_available=True)
-    return fallback_backend, backend_fallback_from or selected_backend.id
 
 
 @router.post(
@@ -101,73 +85,11 @@ def create_project(
         display_name=payload.display_name,
         output_format=payload.output_format,
     )
-    analyze_job = runner.create_job(
-        session,
-        project_id=project.id,
-        job_type="analyze",
-        payload=AnalysisRequest(include_tempo=False, force=False, beat_backend=payload.beat_backend).model_dump(),
-    )
-    selected_chord_backend, chord_backend_fallback_from = _resolve_import_chord_backend(
-        payload.chord_backend,
-        payload.chord_backend_fallback_from,
-    )
-    source_artifact = resolve_stem_source_artifact(
-        session,
-        project=project,
-        source_artifact_id=None,
-    )
-    selected_stem_model = resolve_stem_model(payload.stem_model, require_available=False)
-    stem_job = runner.create_job(
-        session,
-        project_id=project.id,
-        job_type="stems",
-        payload={
-            **StemRequest(
-                mode="stems",
-                stem_model=selected_stem_model.id,
-                output_format=payload.output_format,
-                force=False,
-                source_artifact_id=source_artifact.id,
-                chord_backend=selected_chord_backend.id,
-                chord_backend_fallback_from=chord_backend_fallback_from,
-                overwrite_chord_edits=False,
-            ).model_dump(),
-            "stem_model_label": selected_stem_model.label,
-        },
-    )
-    chords_job = runner.create_job(
-        session,
-        project_id=project.id,
-        job_type="chords",
-        payload={
-            **ChordRequest(
-                backend=selected_chord_backend.id,
-                backend_fallback_from=chord_backend_fallback_from,
-                force=False,
-            ).model_dump(),
-            "chord_backend": selected_chord_backend.id,
-            "chord_source": "source",
-        },
-    )
-    lyrics_job = runner.create_job(
-        session,
-        project_id=project.id,
-        job_type="lyrics",
-        payload=LyricsGenerateRequest(force=False).model_dump(),
-    )
-    sections_job = runner.create_job(
-        session, project_id=project.id, job_type="sections", payload={},
-    ) if selected_stem_model.id == DEFAULT_STEM_MODEL_ID and get_settings().runtime_platform not in {
-        "android", "ios", "mobile"
-    } else None
+    jobs = create_import_jobs(session, runner, project=project, request=payload) if payload.auto_process else []
     session.commit()
     session.refresh(project)
-    runner.enqueue(analyze_job.id)
-    runner.enqueue(stem_job.id)
-    runner.enqueue(chords_job.id)
-    runner.enqueue(lyrics_job.id)
-    if sections_job is not None:
-        runner.enqueue(sections_job.id)
+    for job in jobs:
+        runner.enqueue(job.id)
     return ProjectResponse(project=ProjectSchema.model_validate(project))
 
 

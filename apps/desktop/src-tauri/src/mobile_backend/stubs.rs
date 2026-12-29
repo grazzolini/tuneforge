@@ -11,6 +11,8 @@ pub fn mobile_capabilities() -> Result<MobileCapabilities, String> {
         is_emulator: cfg!(target_abi = "sim"),
         gpu_backend: None,
         analysis_available: false,
+        recommended_beat_backend: None,
+        recommended_chord_backend: None,
         beat_this_available: false,
         beat_this_model_status: "unavailable".to_string(),
         basic_chords_available: false,

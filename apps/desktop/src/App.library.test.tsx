@@ -1,13 +1,18 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   resetAppTestHarness,
   mockDeleteProject,
   mockGetProject,
   mockGetExportCapabilities,
   mockImportProject,
+  mockGetRuntimePlatform,
+  mockInvoke,
   mockListProjects,
+  mockListBeatBackends,
+  mockListChordBackends,
+  mockListStemModels,
   mockOpen,
   renderApp,
   setBeatBackends,
@@ -391,6 +396,56 @@ describe("Desktop app library", () => {
     expect(within(unreadableCard as HTMLElement).getByText("Unreadable")).toBeInTheDocument();
   });
 
+  it("opens a newly imported song even when all desktop model catalogs remain pending", async () => {
+    const user = userEvent.setup();
+    mockListBeatBackends.mockReturnValueOnce(new Promise(() => {}));
+    mockListChordBackends.mockReturnValueOnce(new Promise(() => {}));
+    mockListStemModels.mockReturnValueOnce(new Promise(() => {}));
+    mockOpen.mockResolvedValueOnce("/tmp/catalog-pending.wav");
+    renderApp(["/"]);
+    await user.click(await screen.findByRole("button", { name: "Import Track(s)" }));
+    await user.click(await screen.findByRole("tab", { name: "Playback" }));
+    await user.click(screen.getByRole("button", { name: "Play playback" }));
+    expect(await screen.findByRole("button", { name: "Pause playback" })).toBeEnabled();
+    expect(mockImportProject).toHaveBeenCalledTimes(1);
+    expect(mockImportProject.mock.calls[0][0]).not.toHaveProperty("stem_model");
+    expect(mockImportProject.mock.calls[0][0]).not.toHaveProperty("beat_backend");
+  });
+
+  it.each([
+    ["failed", undefined], ["pending", "beat-this"], ["failed", "built-in"],
+  ] as const)("imports with a %s desktop beat catalog and saved choice %s", async (status, saved) => {
+    const user = userEvent.setup();
+    if (saved) window.localStorage.setItem("tuneforge.ui-preferences", JSON.stringify({ defaultBeatAnalysisBackend: saved }));
+    if (status === "pending") mockListBeatBackends.mockReturnValueOnce(new Promise(() => {}));
+    else mockListBeatBackends.mockRejectedValueOnce(new Error("Catalog unavailable"));
+    mockOpen.mockResolvedValueOnce("/tmp/beat-choice.wav");
+    renderApp(["/"]);
+    await user.click(await screen.findByRole("button", { name: "Import Track(s)" }));
+    await screen.findByRole("tab", { name: "Playback" });
+    const payload = mockImportProject.mock.calls[0][0];
+    if (saved) expect(payload.beat_backend).toBe(saved);
+    else expect(payload).not.toHaveProperty("beat_backend");
+  });
+
+  it.each([
+    ["pending", undefined], ["failed", undefined],
+    ["pending", "htdemucs_6s"], ["failed", "htdemucs_ft"],
+  ] as const)("defers to the configured desktop stem default with a %s catalog unless %s was saved", async (status, saved) => {
+    const user = userEvent.setup();
+    if (saved) window.localStorage.setItem("tuneforge.ui-preferences", JSON.stringify({ defaultStemModel: saved }));
+    if (status === "pending") mockListStemModels.mockReturnValueOnce(new Promise(() => {}));
+    else mockListStemModels.mockRejectedValueOnce(new Error("Catalog unavailable"));
+    mockOpen.mockResolvedValueOnce("/tmp/stem-choice.wav");
+    renderApp(["/"]);
+    await user.click(await screen.findByRole("button", { name: "Import Track(s)" }));
+    await screen.findByRole("tab", { name: "Playback" });
+    const payload = mockImportProject.mock.calls[0][0];
+    expect(payload.auto_process).toBe(true);
+    if (saved) expect(payload.stem_model).toBe(saved);
+    else expect(payload).not.toHaveProperty("stem_model");
+  });
+
   it("imports track from library and opens project", async () => {
     const user = userEvent.setup();
     mockOpen.mockResolvedValue("/tmp/new-song.mp4");
@@ -402,6 +457,7 @@ describe("Desktop app library", () => {
 
     expect(mockImportProject).toHaveBeenCalledWith({
       source_path: "/tmp/new-song.mp4",
+      auto_process: true,
       copy_into_project: true,
       output_format: "wav",
       beat_backend: "beat-this",
@@ -480,6 +536,7 @@ describe("Desktop app library", () => {
     for (const [payload] of mockImportProject.mock.calls) {
       expect(payload).toEqual(
         expect.objectContaining({
+          auto_process: true,
           copy_into_project: true,
           output_format: "wav",
           beat_backend: "beat-this",
@@ -627,6 +684,46 @@ describe("Desktop app library", () => {
     const summary = await screen.findByRole("status");
     expect(within(summary).getByText("25 tracks imported, 1 duplicate skipped, 0 failed.")).toBeInTheDocument();
     expect(mockGetProject).not.toHaveBeenCalled();
+  });
+
+  it.each(["single", "batch"])("handles a %s Android duplicate through the native import adapter", async (kind) => {
+    const user = userEvent.setup();
+    // Isolate the real adapter's runtime selection from the other Library tests.
+    vi.resetModules();
+    const native = await vi.importActual<typeof import("./lib/api")>("./lib/api");
+    mockGetRuntimePlatform.mockReturnValue("android");
+    mockInvoke.mockResolvedValueOnce("android");
+    Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
+    try {
+      await native.initializeApi();
+    } finally {
+      Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+    }
+    const picked = "content://picker/duplicate.wav";
+    const projectId = "proj_sha256_" + "a".repeat(64);
+    mockOpen.mockResolvedValue(kind === "single" ? picked : [picked, "content://picker/new.wav"]);
+    mockImportProject.mockImplementationOnce(async ({ source_path }) => {
+      mockInvoke.mockRejectedValueOnce({
+        code: "DUPLICATE_PROJECT_SOURCE",
+        details: { project_id: projectId, project_name: "Demo Song" },
+      });
+      await native.api.importProject({ source_path });
+      throw new Error("The duplicate import unexpectedly succeeded.");
+    });
+
+    renderApp(["/"]);
+    await user.click(await screen.findByRole("button", { name: "Import Track(s)" }));
+    const notice = await screen.findByRole("status");
+    expect(mockInvoke).toHaveBeenCalledWith("mobile_import_project", { payload: { source_path: picked } });
+    expect(notice).not.toHaveTextContent(/content:|picker|duplicate\.wav/);
+    if (kind === "single") {
+      expect(notice).toHaveTextContent('This project is already imported with name "Demo Song".');
+      expect(within(notice).getByRole("link", { name: "Open project" })).toHaveAttribute("href", "/projects/" + projectId);
+    } else {
+      expect(notice).toHaveTextContent("1 track imported, 1 duplicate skipped, 0 failed.");
+      expect(mockImportProject).toHaveBeenCalledTimes(2);
+    }
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("summarizes duplicate-content imports as skipped during a batch", async () => {
@@ -814,6 +911,19 @@ describe("Desktop app library", () => {
     expect(within(alert).queryByRole("link", { name: "Open project" })).not.toBeInTheDocument();
   });
 
+  it("imports a batch without engine selections when processing is off", async () => {
+    window.localStorage.setItem("tuneforge.ui-preferences", JSON.stringify({ autoProcessImports: false }));
+    mockOpen.mockResolvedValue(["/tmp/first.wav", "/tmp/second.wav"]);
+    renderApp(["/"]);
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Import Track(s)" }));
+    await waitFor(() => expect(mockImportProject).toHaveBeenCalledTimes(2));
+    for (const [payload] of mockImportProject.mock.calls) {
+      expect(payload).toEqual({
+        source_path: expect.any(String), copy_into_project: true, output_format: "wav", auto_process: false,
+      });
+    }
+  });
+
   it("uses the selected default chord backend and stem model when importing a track", async () => {
     const user = userEvent.setup();
     window.localStorage.setItem(
@@ -835,6 +945,7 @@ describe("Desktop app library", () => {
 
     expect(mockImportProject).toHaveBeenCalledWith({
       source_path: "/tmp/new-song.mp4",
+      auto_process: true,
       copy_into_project: true,
       output_format: "flac",
       beat_backend: "beat-this",
@@ -880,6 +991,7 @@ describe("Desktop app library", () => {
 
     expect(mockImportProject).toHaveBeenCalledWith({
       source_path: "/tmp/new-song.mp4",
+      auto_process: true,
       copy_into_project: true,
       output_format: "wav",
       beat_backend: "beat-this",
@@ -908,6 +1020,7 @@ describe("Desktop app library", () => {
 
     expect(mockImportProject).toHaveBeenCalledWith({
       source_path: "/tmp/new-song.mp4",
+      auto_process: true,
       copy_into_project: true,
       output_format: "wav",
       beat_backend: "beat-this",

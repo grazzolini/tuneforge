@@ -8,7 +8,7 @@ const OVERFLOW_HISTORY_KEY = "tuneforgePlaybackOverflow";
 export function ProjectHeader({
   onOpenPracticeControls,
 }: {
-  onOpenPracticeControls: () => void;
+  onOpenPracticeControls?: () => void;
 }) {
   const {
     activeWorkspace,
@@ -20,7 +20,7 @@ export function ProjectHeader({
     hasLyricsTranscript,
     isLyricsRunning,
     isIOSRuntime,
-    isMobileRuntime,
+    actions,
     isRenaming,
     lyricsMutation,
     projectEditLocked,
@@ -124,7 +124,7 @@ export function ProjectHeader({
     };
   }, [dismissOverflowFromUi, overflowOpen]);
 
-  if (isMobileRuntime && activeWorkspace === "playback") {
+  if (actions.appBar && activeWorkspace === "playback") {
     return (
       <header className="screen__header screen__header--project screen__header--compact mobile-playback-app-bar">
         <Link
@@ -155,15 +155,17 @@ export function ProjectHeader({
           ) : null}
         </div>
         <div className="mobile-playback-app-bar__actions">
-          <button
-            aria-label="Open Practice Controls"
-            className="button button--ghost button--small mobile-playback-app-bar__practice-controls"
-            onClick={onOpenPracticeControls}
-            type="button"
-          >
-            <SlidersHorizontal aria-hidden="true" />
-            <span>Practice Controls</span>
-          </button>
+          {onOpenPracticeControls ? (
+            <button
+              aria-label="Open Practice Controls"
+              className="button button--ghost button--small mobile-playback-app-bar__practice-controls"
+              onClick={onOpenPracticeControls}
+              type="button"
+            >
+              <SlidersHorizontal aria-hidden="true" />
+              <span>Practice Controls</span>
+            </button>
+          ) : null}
           {!isIOSRuntime ? <div className="mobile-playback-overflow" ref={overflowRef}>
             <button
               aria-expanded={overflowOpen}
@@ -313,7 +315,7 @@ export function ProjectHeader({
           </p>
         ) : null}
       </div>
-      {activeWorkspace === "playback" ? (
+      {onOpenPracticeControls ? (
         <button
           aria-label="Open Practice Controls"
           className="button button--ghost button--small narrow-playback-controls"

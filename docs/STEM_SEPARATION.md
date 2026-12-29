@@ -138,7 +138,7 @@ report it as unverified.
 In Studio Processing, select the source track or a saved mix with a six-stem Vocals track
 and choose **Refine Vocals**. Mega53 reads the associated app-managed mix and uses its lead and
 backing estimates to split the existing Vocals track. The other coarse stems are optional.
-The first explicit action can download 1.37 GB from the publisher. Later actions use verified
+The first explicit action can download the model from the publisher. Later actions use verified
 files under the active data root at `cache/models/v1/mega53/<artifact ID>/`. Development setup prewarms
 this cache unless model prewarm is skipped.
 

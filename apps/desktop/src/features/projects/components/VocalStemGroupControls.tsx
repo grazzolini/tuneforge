@@ -5,7 +5,7 @@ import { useProjectViewModelContext } from "./useProjectViewModelContext";
 export function VocalStemGroupControls({ playback }: { playback: boolean }) {
   const {
     vocalGroup, vocalMode, vocalGroupExpanded, handleToggleVocalExpanded, handleSetVocalMode,
-    handleDeleteVocalSplit, handleDeleteStem, isDeleteStemDisabled, handleSelectStemArtifact, isMobileRuntime,
+    handleDeleteVocalSplit, handleDeleteStem, isDeleteStemDisabled, handleSelectStemArtifact, actions,
   } = useProjectViewModelContext();
   if (!vocalGroup || (!vocalGroup.children.length && !vocalGroup.recoveryNeeded)) return null;
   return (
@@ -29,7 +29,7 @@ export function VocalStemGroupControls({ playback }: { playback: boolean }) {
       {vocalGroup.recoveryNeeded ? (
         <p className="artifact-meta">Vocal split unavailable. Check the synced files or rebuild on desktop.</p>
       ) : null}
-      {!playback && vocalGroup.children.length > 0 && !isMobileRuntime ? (
+      {!playback && vocalGroup.children.length > 0 && actions.refineStems ? (
         <div className="stem-group__summary">
           <button className="button button--ghost button--small" disabled={isDeleteStemDisabled}
             onClick={() => void handleDeleteVocalSplit()} type="button">Delete vocal parts</button>

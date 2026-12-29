@@ -41,23 +41,23 @@ pub use lyrics::{mobile_get_lyrics, mobile_submit_lyrics, mobile_update_lyrics};
 const WHISPER_SAMPLE_RATE: u32 = 16_000;
 pub fn mobile_capabilities(app: AppHandle) -> Result<MobileCapabilities, String> {
     let _ = app_data_root(&app)?;
-    let whisper_model_status = crate::native_audio::whisper_model::status();
     let is_emulator = is_android_emulator();
-    let beat_this_model_status = crate::native_audio::beat_this::android_model_status();
-    let crema_model_status = crate::native_audio::crema::android_model_status();
+    // These engines are linked into the Android runtime. Inspect weights in their jobs only.
     Ok(MobileCapabilities {
         platform: "android",
         media_backend: "android_media_codec",
         is_emulator,
         gpu_backend: None,
         analysis_available: true,
-        beat_this_available: beat_this_model_status != "unavailable",
-        beat_this_model_status,
+        recommended_beat_backend: Some(audio::DEFAULT_BEAT_ENGINE),
+        recommended_chord_backend: Some(audio::DEFAULT_CHORD_ENGINE),
+        beat_this_available: true,
+        beat_this_model_status: "unchecked".into(),
         basic_chords_available: true,
-        crema_available: crema_model_status != "unavailable",
-        crema_model_status,
-        whisper_available: whisper_model_status == "ready",
-        whisper_model_status,
+        crema_available: true,
+        crema_model_status: "unchecked".into(),
+        whisper_available: true,
+        whisper_model_status: "unchecked".into(),
         stem_separation_available: stems::runtime_available(),
         generation_testing_available: generation_testing_available(is_emulator),
         max_recommended_model: Some("large-v3-turbo"),

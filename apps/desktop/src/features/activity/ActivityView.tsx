@@ -16,7 +16,7 @@ import {
   requireDurableAudioActionFormat,
   type DurableAudioActionFormat,
 } from "../../lib/durableAudio";
-import { isAndroidRuntime } from "../../lib/nativeAudio";
+import { clientActions, processingSupport } from "../../lib/capabilities";
 import { useBeatBackendActionSelection } from "../projects/hooks/useBeatBackendActionSelection";
 import { useChordBackendActionSelection } from "../projects/hooks/useChordBackendActionSelection";
 import {
@@ -427,8 +427,9 @@ export function ActivityView() {
   const [bulkPreflightError, setBulkPreflightError] = useState<string | null>(null);
   const deferredSearch = useDeferredValue(searchDraft.trim());
   const queryClient = useQueryClient();
-  const { defaultDurableAudioFormat, defaultStemModel } = usePreferences();
-  const { beatBackendForAction } = useBeatBackendActionSelection();
+  const preferences = usePreferences();
+  const { defaultDurableAudioFormat, defaultStemModel, engineReports } = preferences;
+  const { beatBackendForAction, effectiveBeatBackend } = useBeatBackendActionSelection();
   const { chordBackendForAction } = useChordBackendActionSelection();
   const mobileCapabilitiesQuery = useQuery({
     queryKey: ["runtime", "mobile-capabilities"],
@@ -438,7 +439,8 @@ export function ActivityView() {
     || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
   const runtimePlatform = getRuntimePlatform() ?? mobileCapabilitiesQuery.data?.platform;
   const isIOSRuntime = runtimePlatform === "ios";
-  const modelsReady = runtimePlatform == null || mobileCapabilitiesQuery.isSuccess;
+  const actions = clientActions(runtimePlatform);
+  const support = processingSupport(engineReports, { ...preferences, defaultBeatAnalysisBackend: effectiveBeatBackend });
   const activeTab = isIOSRuntime ? "sync" : selectedTab;
   const jobsEnabled = (runtimePlatform != null || !isIOSHost || mobileCapabilitiesQuery.isSuccess) && !isIOSRuntime;
   const activeJobsQuery = useInfiniteQuery({ ...jobsOptions({ search: deferredSearch }, "active"), enabled: jobsEnabled });
@@ -509,11 +511,10 @@ export function ActivityView() {
   });
   const bulkJobsMutation = useMutation({
     mutationFn: async (action: BulkJobMutationAction) => {
-      const request: BulkJobRequest = { job_type: action.jobType };
-      if (action.jobType === "analyze") {
-        const beatBackendSelection = await beatBackendForAction();
-        request.beat_backend = beatBackendSelection.beat_backend;
-      }
+      const request: BulkJobRequest = {
+        job_type: action.jobType,
+        ...(action.jobType === "analyze" ? await beatBackendForAction() : {}),
+      };
       if (action.jobType === "chords" || action.jobType === "stems") {
         const backendSelection = await chordBackendForAction();
         request.chord_backend = backendSelection.backend;
@@ -563,7 +564,7 @@ export function ActivityView() {
   useJobLifecycleScope(undefined, deferredSearch, jobsEnabled);
 
   async function handleBulkJobAction(action: BulkJobAction) {
-    if (!modelsReady) return;
+    if (!actions.bulkJobs || (action.jobType !== "convert_audio" && !support[action.jobType])) return;
     bulkJobsMutation.reset();
     setBulkJobResult(null);
     setBulkPreflightError(null);
@@ -677,11 +678,8 @@ export function ActivityView() {
               </label>
             </div>
           </div>
-          <div aria-label="Bulk job actions" className="activity-bulk-actions" role="group">
-            {BULK_JOB_ACTIONS.filter((action) =>
-              (action.jobType !== "convert_audio" || !isAndroidRuntime()) &&
-              (action.jobType !== "sections" || (!isAndroidRuntime() && !["android", "ios", "mobile"].includes(runtimePlatform ?? ""))),
-            ).map((action) => {
+          {actions.bulkJobs ? <div aria-label="Bulk job actions" className="activity-bulk-actions" role="group">
+            {BULK_JOB_ACTIONS.map((action) => {
               const Icon = action.icon;
               const isPending = bulkJobsMutation.isPending &&
                 bulkJobsMutation.variables?.jobType === action.jobType;
@@ -693,7 +691,9 @@ export function ActivityView() {
               return (
                 <button
                   className="button button--ghost button--small activity-bulk-actions__button"
-                  disabled={!modelsReady || isError || bulkJobsMutation.isPending || conversionActive}
+                  disabled={isError || bulkJobsMutation.isPending || conversionActive ||
+                    (action.jobType !== "convert_audio" && !support[action.jobType])}
+                  title={action.jobType === "sections" ? engineReports.stems?.sections_unavailable_reason ?? undefined : undefined}
                   key={action.jobType}
                   onClick={() => {
                     void handleBulkJobAction(action);
@@ -705,10 +705,7 @@ export function ActivityView() {
                 </button>
               );
             })}
-          </div>
-
-          {!modelsReady && mobileCapabilitiesQuery.isPending ? <p role="status">Checking models…</p> : null}
-          {!modelsReady && mobileCapabilitiesQuery.isError ? <div role="alert">Could not check models. <button type="button" onClick={() => void mobileCapabilitiesQuery.refetch()}>Retry</button></div> : null}
+          </div> : null}
           {bulkJobsMutation.isPending ? (
             <div className="activity-jobs-panel__state" role="status">
               {bulkJobsMutation.variables?.pendingLabel ?? "Queueing bulk jobs..."}

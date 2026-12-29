@@ -16,6 +16,7 @@ import {
   exportOutputNames,
   generatedDocumentOutputNames,
   exportPresetForSelection,
+  exportSelectionLimit,
   isDesktopDestinationTarget,
   defaultExportWorkspaceState,
   reconcileExportWorkspaceState,
@@ -68,7 +69,6 @@ export function useExportWorkspace() {
     handleShowExportRecoveryNotice,
     handleSelectProjectPanel,
     hydratedProjectId,
-    isMobileRuntime,
     projectEditLocked,
     projectId,
     projectQuery,
@@ -249,7 +249,9 @@ export function useExportWorkspace() {
       (id) => id === candidate.artifact.id || candidate.stems.some((stem) => stem.id === id),
     ),
   ) ?? null;
-  const maxArtifactCount = capabilities?.max_artifact_count ?? null;
+  const maxArtifactCount = capabilities ? exportSelectionLimit(capabilities) : null;
+  const singleSelection = maxArtifactCount === 1;
+  const systemPicker = capabilities?.platform === "android";
   const selectedFormatCapability = capabilities?.formats.find((format) => format.id === outputFormat);
   const selectedDestinationCapability = capabilities?.destinations.find(
     (destination) => destination.id === destinationType,
@@ -259,10 +261,12 @@ export function useExportWorkspace() {
     totalSelectedCount &&
       filenameBase.trim() &&
       (!selectedIds.size || selectedFormatCapability?.available) &&
-      (!isMobileRuntime || selectedArtifacts.every((artifact) =>
+      (!systemPicker || selectedArtifacts.every((artifact) =>
         !androidAudioExportUnavailableReason(artifact)
       )) &&
       selectedDestinationCapability?.available &&
+      (totalSelectedCount === 1) === (destinationType === "single_file") &&
+      (!systemPicker || (!!audioSet && destinationType === "single_file")) &&
       selectionAllowed &&
       (!selectedDocumentIds.length || relevantDocumentAvailabilitySettled) &&
       workspaceReady &&
@@ -276,7 +280,7 @@ export function useExportWorkspace() {
   }
 
   function updateSelection(next: Set<string>) {
-    const nextDocumentIds = isMobileRuntime && next.size ? [] : selectedDocumentIds;
+    const nextDocumentIds = singleSelection && next.size ? [] : selectedDocumentIds;
     const previousCount = totalSelectedCount;
     const nextCount = next.size + nextDocumentIds.length;
     updateDraft({
@@ -286,7 +290,7 @@ export function useExportWorkspace() {
       destinationType: previousCount === 0 || (previousCount === 1) !== (nextCount === 1)
         ? nextCount <= 1 ? "single_file" : "folder"
         : destinationType,
-      desktopDestinationTarget: previousCount === 0 || (previousCount === 1) !== (nextCount === 1)
+      desktopDestinationTarget: singleSelection || previousCount === 0 || (previousCount === 1) !== (nextCount === 1)
         ? null
         : destinationTarget,
     });
@@ -294,7 +298,7 @@ export function useExportWorkspace() {
 
   function toggleGeneratedDocument(documentId: GeneratedExportDocumentId) {
     if (!draft || !availableGeneratedDocumentIds.has(documentId)) return;
-    if (isMobileRuntime) {
+    if (singleSelection) {
       updateDraft({
         ...draft,
         selectedArtifactIds: [],
@@ -323,14 +327,14 @@ export function useExportWorkspace() {
   }
 
   function selectPreset(nextPreset: Exclude<ExportPreset, "custom">) {
-    if (!audioSet || (isMobileRuntime && nextPreset !== "track")) return;
+    if (!audioSet || (singleSelection && nextPreset !== "track")) return;
     updateSelection(
       selectedIdsForPreset(nextPreset, audioSet.artifact.id, audioSet.defaultStemIds),
     );
   }
 
   function toggleArtifact(artifactId: string) {
-    if (isMobileRuntime) {
+    if (singleSelection) {
       updateSelection(new Set([artifactId]));
       return;
     }
@@ -354,10 +358,10 @@ export function useExportWorkspace() {
     updateDraft({
       ...draft,
       audioSetId: nextAudioSetId,
-      selectedArtifactIds: isMobileRuntime && selectedDocumentIds.length
+      selectedArtifactIds: singleSelection && selectedDocumentIds.length
         ? []
         : nextDefault.selectedArtifactIds,
-      destinationType: (isMobileRuntime && selectedDocumentIds.length
+      destinationType: (singleSelection && selectedDocumentIds.length
         ? selectedDocumentIds.length
         : nextDefault.selectedArtifactIds.length + selectedDocumentIds.length) === 1
         ? "single_file"
@@ -384,7 +388,7 @@ export function useExportWorkspace() {
   }
 
   async function chooseDestination(type = destinationType) {
-    if (capabilities?.platform !== "desktop") return null;
+    if (capabilities?.platform !== "desktop" || !canExport) return null;
     let target: string | string[] | null;
     if (type === "folder") {
       target = await open({ directory: true, multiple: false });
@@ -418,41 +422,16 @@ export function useExportWorkspace() {
 
   const exportMutation = useMutation({
     mutationFn: async () => {
-      if (!projectQuery.data) return null;
+      if (!projectQuery.data || !canExport) return null;
       const chordDocumentSelected = selectedDocumentIds.includes("lyrics_with_chords");
       if (chordDocumentSelected && !audioSet) return null;
-      if (isMobileRuntime) {
-        if (totalSelectedCount !== 1 || (!audioSet && selectedDocumentIds.length)) return null;
-        const request: ExportRequest = chordDocumentSelected
-          ? {
-              artifact_ids: [],
-              generated_document_ids: ["lyrics_with_chords"],
-              output_format: "wav",
-              filename_base: filenameBase.trim(),
-              document_audio_set_artifact_id: audioSet!.artifact.id,
-              document_chord_display_mode: enharmonicDisplayMode,
-            }
-          : {
-              artifact_ids: selectedArtifacts.map((artifact) => artifact.id),
-              ...(selectedDocumentIds.includes("lyrics")
-                ? { generated_document_ids: ["lyrics"] as const }
-                : {}),
-              output_format: selectedArtifacts.length ? outputFormat : "wav",
-              filename_base: filenameBase.trim(),
-              ...(selectedDocumentIds.length && audioSet ? {
-                document_audio_set_artifact_id: audioSet.artifact.id,
-                document_chord_display_mode: enharmonicDisplayMode,
-              } : {}),
-            };
-        return api.createExport(projectQuery.data.id, request);
-      }
-      const target = destinationTarget ?? (await chooseDestination());
-      if (!target) return null;
+      const target = systemPicker ? null : destinationTarget ?? (await chooseDestination());
+      if (!systemPicker && !target) return null;
       const commonRequest = {
         artifact_ids: selectedArtifacts.map((artifact) => artifact.id),
-        output_format: outputFormat,
+        output_format: selectedArtifacts.length || !systemPicker ? outputFormat : "wav" as const,
         filename_base: filenameBase.trim(),
-        destination: { type: destinationType, target, overwrite: false },
+        ...(target ? { destination: { type: destinationType, target, overwrite: false } } : {}),
       };
       const request: ExportRequest = chordDocumentSelected && audioSet
         ? {
@@ -476,7 +455,7 @@ export function useExportWorkspace() {
       try {
         return await api.createExport(projectQuery.data.id, request);
       } catch (error) {
-        if (!isExportDestinationExistsError(error)) throw error;
+        if (systemPicker || !isExportDestinationExistsError(error)) throw error;
         const overwrite = await confirm("One or more export destinations already exist. Replace them?", {
           title: "Replace existing export?",
           kind: "warning",
@@ -532,7 +511,8 @@ export function useExportWorkspace() {
     exportMutation,
     filenameBase,
     goToStudio: () => handleSelectProjectPanel("studio"),
-    isMobileRuntime,
+    singleSelection,
+    systemPicker,
     latestExportJob,
     maxArtifactCount,
     outputFormat,
@@ -564,6 +544,8 @@ export function useExportWorkspace() {
     selectPreset,
     setAudioSetId: selectAudioSet,
     setDestinationType: (nextDestinationType: DestinationType) => {
+      if (!capabilities?.destinations.some((item) => item.id === nextDestinationType && item.available)
+        || (totalSelectedCount <= 1) !== (nextDestinationType === "single_file")) return;
       if (draft) updateDraft({ ...draft, destinationType: nextDestinationType, desktopDestinationTarget: null });
     },
     setFilenameBase: (nextFilenameBase: string) => {

@@ -179,7 +179,7 @@ pub(crate) fn error_message(code: &str) -> String {
         );
     }
     if code.contains("INTEGRITY") || code.contains("SIZE_INVALID") {
-        return "Whisper Turbo failed verification. Repair downloads and verifies the full 1.62 GB model again.".to_string();
+        return "Whisper Turbo failed verification. Retry to download and verify the full model again.".to_string();
     }
     if code == "WHISPER_MODEL_NETWORK_TIMEOUT" {
         return "Whisper Turbo download timed out. Check your connection; retry starts from the beginning.".to_string();
@@ -255,7 +255,14 @@ mod tests {
 
     #[test]
     fn maps_verification_and_fresh_retry_errors() {
-        assert!(error_message("WHISPER_MODEL_INTEGRITY_FAILED").contains("full 1.62 GB"));
+        assert_eq!(
+            error_message("WHISPER_MODEL_INTEGRITY_FAILED"),
+            "Whisper Turbo failed verification. Retry to download and verify the full model again."
+        );
+        assert_eq!(
+            error_message("WHISPER_MODEL_STORAGE_INSUFFICIENT:536870912"),
+            "Not enough free space to install Whisper Turbo. Free 0.50 GB and try again."
+        );
         assert!(error_message("WHISPER_MODEL_DOWNLOAD_FAILED").contains("beginning"));
     }
 

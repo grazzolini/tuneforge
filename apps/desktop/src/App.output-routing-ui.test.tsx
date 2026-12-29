@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getMockInvoke, getMockMediaDevices, renderApp,
+import { getMockInvoke, getMockMediaDevices, installMatchMediaMock, renderApp,
   resetAppTestHarness, setMockNativeAudioState } from "./test/appTestHarness";
 import { generateStems, openPlaybackWorkspace, openStudioPanel } from "./test/projectTestActions";
 
@@ -330,6 +330,7 @@ describe("project output routing controls", () => {
   });
 
   it("closes a route choice before dismissing the narrow Practice Controls drawer", async () => {
+    installMatchMediaMock(true);
     allowBrowserOutputSelection();
     Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: {
       enumerateDevices: vi.fn(async () => []),

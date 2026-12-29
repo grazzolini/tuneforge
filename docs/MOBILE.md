@@ -13,23 +13,18 @@ The frontend talks through a `TuneForgeClient` boundary. Desktop uses the existi
 
 ## Mobile Playback
 
-Android Playback uses a practice-first layout at compact portrait sizes. Its app bar keeps the
-project identity, Library navigation, Practice Controls, and an overflow menu visible without
-reusing the desktop workspace tabs. The practice area scrolls independently above a fixed,
-two-row transport so seeking and play/pause controls remain available while lyrics or chords move.
+Android keeps its playback app bar, Library navigation and overflow menu. The menu includes
+returning to Project, editing a transcript and importing a tab. Desktop keeps its tabs and
+shortcuts. Both use a side panel above 1,100 CSS pixels and a Practice Controls drawer at or
+below that width. Touch users can reach the controls without hovering. On compact Android
+screens the practice area scrolls above the fixed two-row transport.
 
-The mobile practice view has explicit `Lyrics`, `Chords`, and `Both` modes. `Follow` tracks the
-active mode: it follows timed lyrics in `Lyrics` and `Both`, and follows the active chord in
-`Chords`. Lyrics follow stays unavailable when the transcript has no timing data.
-
-`Practice Controls` opens the existing practice controls in a mobile sheet: transpose/capo,
-count-in and loop alignment, tempo, source and mix selection, and available stem controls.
-Less-frequent actions live in the app-bar overflow, including returning to the Project workspace,
-editing lyrics when a transcript exists, and importing a tab. Device capability gates still apply;
-the sheet does not make unavailable mobile generation paths available.
-
-These changes are mobile-runtime behavior only. Desktop Playback keeps its existing workspace tabs,
-practice rail, display toggles, follow controls, and transport layout.
+The same controls handle transpose and capo, count-in, loop alignment, tempo, mixes and
+stems. The drawer traps focus. Back or Escape dismisses the topmost control. Closing the
+drawer or rotating to a wide layout commits a pending tempo edit and restores focus. Follow
+tracks timed lyrics in Lyrics and Both, and the chord timeline in Chords. Missing results
+point to Project or desktop sync according to the available actions. See
+`App.mobile.test.tsx` and `App.output-routing-ui.test.tsx`.
 
 Synced Lead and Backing can replace Original Vocals when their parent and membership verify.
 Android plays and exports these files through its existing audio paths, with one file per export.
@@ -45,22 +40,47 @@ Rust owns mobile project persistence, artifact records, job records, and app dat
 - GPU/NPU capability probes
 - native ML runtime integration
 
-The current Rust command surface is present even when generation is unavailable. Generation commands must fail closed if required local inference assets are unavailable.
+### Import and settings
+
+The system picker grants access to selected documents. Android reads a selected
+`content://` settings document through the file plugin off the UI thread. Local JSON files
+retain path and extension checks. The reader rejects other URI schemes and requests no
+additional storage permission. See the Rust `file_dialog_scope` tests.
+
+A valid settings backup replaces current preferences after validation and any lossy audio
+warning. Canceling or selecting an invalid file leaves preferences unchanged. Android replaces
+LV Chordia with Crema, two-source Demucs with six-source Demucs and desktop output or tuner
+device IDs with System Default. It keeps supported choices, including Built-in engines and
+engines that need a download. The same rule applies to stored preferences once device support
+is known. Session audio routes stay separate. Settings restore starts no jobs. Version 6 saves
+`autoProcessImports`. Earlier backups default it to on. See `App.settings-theme.test.tsx`.
+
+**Automatically process new imports** starts on. Settings describes the jobs it queues.
+While it is on, the Android Library warns that first use may require large model downloads.
+The Library passes one `auto_process` choice for the selection.
+Turning it off keeps storage, duplicate checks and playback preparation while skipping model
+acquisition and all automatic jobs. It leaves the existing queue alone. The iOS simulator has
+neither a track picker nor this processing setting.
 
 ## Mobile Processing Gates
 
-Analyze and basic chord detection may run on CPU. Lyrics transcription may also run locally on CPU when a side-loaded `whisper.cpp` ggml model is present in app-private storage. Android stem separation is available only when the app-owned embedded Demucs runtime and pinned six-source weights verify locally. Other heavier generation paths remain capability-gated. Capability detection returns:
+Android recommends Beat This and Crema. The native report checks the installed runtime
+without hashing the weight cache. An available engine with `unchecked` weights can run.
+Its job verifies a local copy or acquires and verifies the pinned model. After an offline
+first-use failure, reconnect and retry the action in Project. Verified models work offline.
+The capability report includes these fields.
 
 - `gpuBackend`: `vulkan`, `nnapi`, `qnn`, `coreml`, or `null`
 - `isEmulator`
+- `recommendedBeatBackend` and `recommendedChordBackend`
 - `analysisAvailable`
 - `beatThisAvailable`
-- `beatThisModelStatus`: `ready`, `download-required`, `downloading`, `cancelled`, `corrupt`, or `unavailable`
+- `beatThisModelStatus` reports `unchecked` before inspection, or `ready`, `download-required`, `corrupt` or `unavailable`
 - `basicChordsAvailable`
 - `cremaAvailable`
-- `cremaModelStatus`: `ready`, `download-required`, `corrupt`, or `unavailable`
+- `cremaModelStatus` reports `unchecked` before inspection, or `ready`, `download-required`, `corrupt` or `unavailable`
 - `whisperAvailable`
-- `whisperModelStatus`: `ready`, `download-required`, `corrupt`, or `unavailable`
+- `whisperModelStatus` reports `unchecked` before inspection, or `ready`, `download-required`, `corrupt` or `unavailable`
 - `stemSeparationAvailable`
 - `generationTestingAvailable`
 - `maxRecommendedModel`
@@ -81,6 +101,11 @@ with standard stem types, source identity, runtime provenance, and readable mixe
 Cancellation, source replacement, newer saved stems, and conversion/publication failure preserve
 the previous set. Runtime cancellation waits for native worker exit before queue cleanup.
 This integration does not establish physical-device performance or listening quality.
+
+**Generate Lyrics** shows Whisper setup status. One tap starts a cancellable job that
+downloads or repairs the model when needed, verifies it and transcribes the song.
+Refreshing or clearing a transcript still asks for confirmation. Marking a song
+instrumental skips Whisper. Failure and cancellation preserve the current transcript.
 
 Android lyrics use the exact full `large-v3-turbo` GGML weights. First use downloads them from the
 pinned TuneForge Hugging Face revision, verifies their SHA-256, and atomically promotes them into app-private
@@ -145,8 +170,14 @@ cancellation, staging, validation, and persistence; a narrow C shim owns opaque 
 
 ## Processing queue and background lifetime
 
-Android analysis, chords, and lyrics share one native FIFO. Admission persists a pending job and
-snapshots its options; `started_at` begins only when the complete job dequeues. Model verification,
+Android stages and converts a selected source outside the storage lock. It rechecks source
+ownership before saving and commits the project and pending jobs together. Only new songs
+enter automatic processing. Live duplicates, opening a song, sync and restoring a placeholder
+start no automatic work. The native FIFO runs analysis, chords, supported six-source stems
+and lyrics in order. Foreground startup failure marks the affected jobs failed and leaves
+the song playable for manual retry. Rust storage and processing queue tests cover admission.
+
+Each job snapshots its options at admission. `started_at` begins only when the job dequeues. Model verification,
 audio preparation, inference, CPU fallback, result persistence, and temporary-file cleanup all hold
 the same execution slot. Duplicate active submissions for a project and job type return the existing
 job. Saved results remain available while work waits. New source or saved-result revisions prevent
@@ -220,7 +251,9 @@ otherwise retain the current waits. Device runs remain a user-operated handoff.
 
 The project Export workspace uses Android's native create-document picker for exactly one
 deliverable at a time. Existing local audio artifacts can be serialized as WAV, FLAC, MP3, or M4A;
-saved Lyrics and Lyrics + chords remain UTF-8 TXT. Folder and ZIP export remain unavailable.
+saved Lyrics and Lyrics + chords remain UTF-8 TXT. A new selection replaces the previous one.
+The suggested name explains the one-file limit. Unsupported destinations are hidden. See
+`App.project-export.test.tsx` for selection, cancellation, focus and unverified writes.
 
 The renderer sends only the selected artifact or document, a suggested file-name base, and document
 chord context. It never supplies a destination or URI. The native picker owns the fresh provider
@@ -275,7 +308,7 @@ may use the phone speaker) and retains the selected choice for the session. A fa
 pauses at the current position until Play. Settings imports, exports, and local preferences never
 store an Android output device ID.
 
-Playback's Practice Controls drawer includes project, stem, and shared cue routes. Android keeps
+Practice Controls include project, stem and shared cue routes. Android keeps
 explicit project route IDs only for the current process, alongside the global choice; Follow and
 System Default survive locally. iOS remains System Default only and keeps unsupported saved choices
 visible without claiming a physical route. These preferences are installation-local, not synced.
@@ -296,8 +329,8 @@ transfer, recovery, or conflict states rather than where the data originated.
 | Analysis | Canonical SQLite result and `analysis` entity revision with nullable key, tuning, tempo, complete timing, backend/version metadata, source provenance, and recorded timestamps. | Persist generated and imported results atomically with their revisions. Recompute only when `analysisAvailable` is true and source bytes are readable. | Healthy readable local data has no badge. `Missing` if no analysis result exists. Invalid payloads are `Unreadable`. |
 | Timing | Timing arrays embedded in the analysis document. | Keep complete arrays with analysis so playback and practice do not depend on lazy fragments. | Healthy readable local data has no badge. `Missing` if analysis lacks timing. `Unreadable` if the timing schema is invalid. |
 | Chords | Chord document or entity revision with source and current timelines, backend, source artifact, source kind, edit state, metadata, and timestamps. | Render and edit imported timelines. Basic mobile chords may generate only when available; advanced desktop output remains valid data. | Healthy readable local data has no badge. Empty timeline means no chords, not failure. Invalid schema is `Unreadable`. Unsupported generation is `Unavailable on this device`. |
-| Lyrics | Lyrics document or entity revision with source and edited segments, backend, model/device metadata, language fields, edit state, and timestamps. | Render and edit imported transcripts. Generate only when local Whisper is available, or record empty lyrics for `language_override: "none"`. | Healthy readable local data has no badge. Empty lyrics can be valid. `Missing` means expected lyrics were absent. Without a local model, generation is `Unavailable on this device`. |
-| Stems | Generated stem artifact rows with type, format, stem model, source artifact metadata, content hash, and size. | Play synced stem files from app-local storage when readable. Android can generate six sources when the bundled runtime and weights are ready. | Healthy readable local data has no badge. `Not on this device`, `Missing`, or `Unreadable` follows byte state. Create action is `Unavailable on this device` when the embedded runtime or model is unavailable. |
+| Lyrics | Lyrics document or entity revision with source and edited segments, backend, model/device metadata, language fields, edit state, and timestamps. | Render and edit imported transcripts. Generate only when local Whisper is available, or record empty lyrics for `language_override: "none"`. | Healthy readable local data has no badge. Empty lyrics can be valid. `Missing` means expected lyrics were absent. A supported runtime prepares missing weights on first use. |
+| Stems | Generated stem artifact rows with type, format, stem model, source artifact metadata, content hash, and size. | Play synced stem files from app-local storage when readable. Android can generate six sources with its bundled runtime and verified weights. | Healthy readable local data has no badge. `Not on this device`, `Missing`, or `Unreadable` follows byte state. Create action is `Unavailable on this device` when the embedded runtime is unavailable. |
 | Edits | Project updates plus lyrics, chord, section, and tab-apply edits persisted as project documents or entity revisions. | Persist mobile edits locally and sync as revisions. Desktop-synced edits stay editable documents, not flattened files. | Healthy editable local data has no badge. Local edits use normal unsynced or conflicted states, not generation failure states. |
 | Sync revisions | `entity_revisions` with revision identity, entity type, source artifact, content hash, state, author device, payload, metadata, and timestamps. | Select the higher `(updated_at in UTC, author_device_id, revision_id)` for concurrent writes. Apply tombstones before accepting older revisions. | Healthy accepted revisions have no badge. `Missing` if referenced payload is absent. `Unreadable` if hash or schema validation fails. |
 | Tombstones | `delete_tombstones` for deleted projects, artifacts, and entity revisions, with author, target, group/project context, and prior metadata. | Persist delete markers and suppress resurrected records from offline peers. | Deleted records stay deleted or hidden, not `Missing`. Invalid tombstones are `Unreadable`; accepted tombstones have no status badge. |

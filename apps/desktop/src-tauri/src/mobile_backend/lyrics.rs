@@ -491,7 +491,7 @@ fn transcribe_project_lyrics(
     })
 }
 
-fn run_lyrics_job(
+pub(super) fn run_lyrics_job(
     root: PathBuf,
     job_id: String,
     project: ProjectSchema,
@@ -756,6 +756,7 @@ fn finish_lyrics_job(
     if lyrics_cancel_requested(&transaction, job_id)? {
         return Err("LYRICS_CANCELLED".to_string());
     }
+    require_sync_editable_project(&transaction, &project.id)?;
     ensure_source_unchanged(&transaction, &project.id, &source_artifact)?;
     if lyrics_transcript_revision(&transaction, &project.id)?.as_deref() != expected_lyrics_revision
     {

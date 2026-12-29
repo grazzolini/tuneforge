@@ -8,6 +8,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { recommendedEngines, restoreDevicePreferences, type EngineReports } from "./capabilities";
 import type { EnharmonicDisplayMode } from "./music";
 import {
   DEFAULT_LOOP_ALIGNMENT_MODE,
@@ -34,6 +35,7 @@ export const MIN_TUNER_REFERENCE_HZ = 400;
 export const MAX_TUNER_REFERENCE_HZ = 480;
 
 export type UiPreferences = {
+  autoProcessImports: boolean;
   appOutputGain: number;
   appOutputMuted: boolean;
   defaultOutputDeviceId: string | null;
@@ -82,6 +84,10 @@ export type VisibilityPreferences = Pick<
 >;
 
 type PreferencesContextValue = UiPreferences & {
+  engineReports: EngineReports;
+  beatBackendResolved: boolean;
+  stemModelResolved: boolean;
+  setAutoProcessImports: (value: boolean) => void;
   preferencesSaveError: string | null;
   setInformationDensity: (value: InformationDensity) => void;
   setAppOutputGain: (value: number) => void;
@@ -153,6 +159,7 @@ export const DEFAULT_VISIBILITY_PREFERENCES: VisibilityPreferences = {
 };
 
 export const DEFAULT_PREFERENCES: UiPreferences = {
+  autoProcessImports: true,
   appOutputGain: 1,
   appOutputMuted: false,
   defaultOutputDeviceId: null,
@@ -256,6 +263,7 @@ export function normalizePreferences(value: unknown): UiPreferences {
 
   const candidate = value as Partial<UiPreferences>;
   return {
+    autoProcessImports: typeof candidate.autoProcessImports === "boolean" ? candidate.autoProcessImports : true,
     appOutputGain: normalizeOutputGain(candidate.appOutputGain),
     appOutputMuted:
       typeof candidate.appOutputMuted === "boolean" ? candidate.appOutputMuted : false,
@@ -318,32 +326,32 @@ export function normalizePreferences(value: unknown): UiPreferences {
   };
 }
 
-function readStoredPreferences(): UiPreferences {
-  if (typeof window === "undefined") {
-    return DEFAULT_PREFERENCES;
-  }
+type EngineKey = keyof AnalysisPreferences;
+const ENGINE_KEYS: EngineKey[] = ["defaultBeatAnalysisBackend", "defaultChordBackend", "defaultStemModel"];
 
-  const storedValue = window.localStorage.getItem(STORAGE_KEY);
-  if (!storedValue) {
-    return DEFAULT_PREFERENCES;
-  }
-
+function readStoredPreferences() {
   try {
-    return sanitizeOutputPreferenceForPlatform(normalizePreferences(JSON.parse(storedValue)));
+    const storedValue = typeof window === "undefined" ? null : window.localStorage.getItem(STORAGE_KEY);
+    if (storedValue) {
+      const raw = JSON.parse(storedValue);
+      const stored = sanitizeOutputPreferenceForPlatform(normalizePreferences(raw));
+      return { stored, automatic: ENGINE_KEYS.filter((key) => raw?.[key] !== stored[key]) };
+    }
   } catch {
-    return DEFAULT_PREFERENCES;
+    // Blocked or invalid storage leaves the application usable with the device defaults.
   }
+  return { stored: DEFAULT_PREFERENCES, automatic: ENGINE_KEYS };
 }
 
-function persistPreferences(preferences: UiPreferences) {
+function persistPreferences(preferences: UiPreferences, unresolved: EngineKey[]) {
   if (typeof window === "undefined") {
     return;
   }
   try {
-    window.localStorage.setItem(
-      STORAGE_KEY,
-      JSON.stringify(sanitizeOutputPreferenceForPlatform(preferences)),
-    );
+    // An unresolved catalog may arrive only after a restart. Keep its selection implicit.
+    const snapshot: Partial<UiPreferences> = { ...sanitizeOutputPreferenceForPlatform(preferences) };
+    for (const key of unresolved) delete snapshot[key];
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
     window.queueMicrotask(() =>
       window.dispatchEvent(new CustomEvent("tuneforge:preferences-save", { detail: null })),
     );
@@ -360,12 +368,21 @@ function persistPreferences(preferences: UiPreferences) {
 
 function mergePreferences(current: UiPreferences, partial: Partial<UiPreferences>) {
   const next = sanitizeOutputPreferenceForPlatform({ ...current, ...partial });
-  persistPreferences(next);
   return next;
 }
 
-export function PreferencesProvider({ children }: { children: ReactNode }) {
-  const [preferences, setPreferences] = useState<UiPreferences>(readStoredPreferences);
+const EMPTY_REPORTS: EngineReports = {};
+
+export function PreferencesProvider({
+  children, reports = EMPTY_REPORTS,
+}: { children: ReactNode; reports?: EngineReports }) {
+  const [initial] = useState(readStoredPreferences);
+  const [stored, setPreferences] = useState(initial.stored);
+  const [automatic, setAutomatic] = useState(initial.automatic);
+  const defaults = useMemo(() => recommendedEngines(reports), [reports]);
+  const preferences = useMemo(() => restoreDevicePreferences(
+    { ...stored, ...Object.fromEntries(automatic.map((key) => [key, defaults[key]])) }, reports.mobile,
+  ), [automatic, defaults, reports.mobile, stored]);
   const [preferencesSaveError, setPreferencesSaveError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -376,14 +393,26 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener("tuneforge:preferences-save", handleSave);
   }, []);
 
+  const unresolved = useMemo(() => reports.mobile ? [] : automatic.filter((key) => {
+    if (key === "defaultBeatAnalysisBackend") return !reports.beats;
+    if (key === "defaultChordBackend") return !reports.chords;
+    return !reports.stems;
+  }), [automatic, reports]);
+
   useLayoutEffect(() => {
-    persistPreferences(preferences);
-  }, [preferences]);
+    persistPreferences(preferences, unresolved);
+  }, [preferences, unresolved]);
 
   const value = useMemo<PreferencesContextValue>(
     () => ({
       ...preferences,
+      engineReports: reports,
+      beatBackendResolved: !unresolved.includes("defaultBeatAnalysisBackend"),
+      stemModelResolved: !unresolved.includes("defaultStemModel"),
       preferencesSaveError,
+      setAutoProcessImports: (autoProcessImports) => {
+        setPreferences((current) => mergePreferences(current, { autoProcessImports }));
+      },
       setAppOutputGain: (appOutputGain) => {
         if (!Number.isFinite(appOutputGain)) return;
         setPreferences((current) =>
@@ -438,12 +467,15 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
         setPreferences((current) => mergePreferences(current, { defaultLoopAlignmentMode }));
       },
       setDefaultBeatAnalysisBackend: (defaultBeatAnalysisBackend) => {
+        setAutomatic((current) => current.filter((key) => key !== "defaultBeatAnalysisBackend"));
         setPreferences((current) => mergePreferences(current, { defaultBeatAnalysisBackend }));
       },
       setDefaultChordBackend: (defaultChordBackend) => {
+        setAutomatic((current) => current.filter((key) => key !== "defaultChordBackend"));
         setPreferences((current) => mergePreferences(current, { defaultChordBackend }));
       },
       setDefaultStemModel: (defaultStemModel) => {
+        setAutomatic((current) => current.filter((key) => key !== "defaultStemModel"));
         setPreferences((current) => mergePreferences(current, { defaultStemModel }));
       },
       setDefaultDurableAudioFormat: (defaultDurableAudioFormat) => {
@@ -474,8 +506,8 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
       },
       replacePreferences: (value) => {
         const normalized = sanitizeOutputPreferenceForPlatform(normalizePreferences(value));
-        persistPreferences(normalized);
-        setPreferences(normalized);
+        setAutomatic([]);
+        setPreferences(restoreDevicePreferences(normalized, reports.mobile));
       },
       resetAppearancePreferences: () => {
         setPreferences((current) => mergePreferences(current, DEFAULT_APPEARANCE_PREFERENCES));
@@ -484,7 +516,8 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
         setPreferences((current) => mergePreferences(current, DEFAULT_NOTATION_PREFERENCES));
       },
       resetAnalysisPreferences: () => {
-        setPreferences((current) => mergePreferences(current, DEFAULT_ANALYSIS_PREFERENCES));
+        setAutomatic(ENGINE_KEYS);
+        setPreferences((current) => mergePreferences(current, { ...defaults, autoProcessImports: true }));
       },
       resetAudioStoragePreferences: () => {
         setPreferences((current) => mergePreferences(current, DEFAULT_AUDIO_STORAGE_PREFERENCES));
@@ -496,11 +529,11 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
         setPreferences((current) => mergePreferences(current, DEFAULT_VISIBILITY_PREFERENCES));
       },
       resetPreferences: () => {
-        persistPreferences(DEFAULT_PREFERENCES);
+        setAutomatic(ENGINE_KEYS);
         setPreferences(DEFAULT_PREFERENCES);
       },
     }),
-    [preferences, preferencesSaveError],
+    [preferences, preferencesSaveError, reports, defaults, unresolved],
   );
 
   return <PreferencesContext.Provider value={value}>{children}</PreferencesContext.Provider>;

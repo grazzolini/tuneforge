@@ -564,6 +564,14 @@ describe("project Playback responsive CSS", () => {
     });
   });
 
+  it("reserves no side panel row when Practice Controls move into the drawer", () => {
+    const rules = cssBlock(projectPlaybackCss, "@media (max-width: 1100px)");
+    const frame = cssDeclarations(cssRuleBlock(rules, ".playback-workspace--focus"));
+    expect(frame["grid-template-rows"]).toBe("minmax(0, 1fr) auto");
+    expect(frame["grid-template-areas"].replace(/\s+/g, " ").trim()).toBe('"surface" "transport"');
+    expect(cssDeclarations(cssRuleBlock(rules, ".narrow-playback-controls")).display).toBe("inline-flex");
+  });
+
   it("preserves a usable Practice body by letting the narrow project page grow", () => {
     const narrowRules = cssBlock(projectPlaybackCss, "@media (max-width: 720px)");
     const screenDeclarations = cssDeclarations(
@@ -586,7 +594,7 @@ describe("project Playback responsive CSS", () => {
     });
     expect(workspaceDeclarations).toMatchObject({
       flex: "0 0 auto",
-      "grid-template-rows": "minmax(0, 2.75rem) auto auto",
+      "grid-template-rows": "auto auto",
       overflow: "visible",
     });
     expect(surfaceDeclarations).toMatchObject({

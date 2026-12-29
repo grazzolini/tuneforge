@@ -4,6 +4,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.engines.beat_this import beat_this_dependency_status
+from app.errors import AppError
+from app.schemas import AnalysisBeatBackend
+from app.services.runtime_capabilities import unqualified_windows_engine, windows_cpu_only
 
 BUILT_IN_BEAT_BACKEND_ID = "built-in"
 BEAT_THIS_BEAT_BACKEND_ID = "beat-this"
@@ -25,7 +28,12 @@ class BeatBackendInfo:
     desktop_only: bool
     runtime_device: str
 
+    def supports_platform(self) -> bool:
+        return self.id != BEAT_THIS_BEAT_BACKEND_ID or not windows_cpu_only()
+
     def availability(self) -> BeatBackendAvailability:
+        if not self.supports_platform():
+            return BeatBackendAvailability(False, unqualified_windows_engine(self.label))
         if self.id == BEAT_THIS_BEAT_BACKEND_ID:
             available, reason = beat_this_dependency_status()
             return BeatBackendAvailability(available=available, unavailable_reason=reason)
@@ -50,6 +58,25 @@ _BACKENDS: dict[str, BeatBackendInfo] = {
         runtime_device="cpu",
     ),
 }
+
+
+def recommended_beat_backend() -> AnalysisBeatBackend:
+    return "beat-this" if _BACKENDS[BEAT_THIS_BEAT_BACKEND_ID].availability().available else "built-in"
+
+
+def resolve_import_beat_backend(requested: AnalysisBeatBackend | None) -> AnalysisBeatBackend:
+    # On supported platforms a missing dependency belongs to the job, after the source is saved.
+    if requested is not None and _BACKENDS[requested].supports_platform():
+        return requested
+    return recommended_beat_backend()
+
+
+def require_beat_backend(backend_id: AnalysisBeatBackend) -> None:
+    status = _BACKENDS[backend_id].availability()
+    if not status.available:
+        raise AppError(
+            "BEAT_BACKEND_UNAVAILABLE", status.unavailable_reason or "Beat analysis is unavailable.", status_code=409
+        )
 
 
 def list_beat_backend_infos() -> list[dict[str, Any]]:

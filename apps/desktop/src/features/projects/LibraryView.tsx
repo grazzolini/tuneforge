@@ -12,6 +12,7 @@ import {
 } from "../../lib/durableAudio";
 import { useLazyLoadSentinel } from "../../lib/useLazyLoadSentinel";
 import { formatApiErrorMessage } from "./projectViewUtils";
+import { clientActions } from "../../lib/capabilities";
 import { useBeatBackendActionSelection } from "./hooks/useBeatBackendActionSelection";
 import { useChordBackendActionSelection } from "./hooks/useChordBackendActionSelection";
 
@@ -290,8 +291,11 @@ function getImportNoticeRole(importNotice: ImportNotice) {
 export function LibraryView() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { defaultDurableAudioFormat, defaultStemModel, informationDensity } = usePreferences();
-  const { beatBackendForAction } = useBeatBackendActionSelection();
+  const {
+    autoProcessImports, defaultDurableAudioFormat, defaultStemModel,
+    informationDensity, stemModelResolved,
+  } = usePreferences();
+  const { beatBackendForImport } = useBeatBackendActionSelection();
   const { chordBackendForImport } = useChordBackendActionSelection();
   const [searchDraft, setSearchDraft] = useState("");
   const [importNotice, setImportNotice] = useState<ImportNotice | null>(null);
@@ -307,7 +311,7 @@ export function LibraryView() {
   const runtimePlatform = getRuntimePlatform() ?? mobileCapabilitiesQuery.data?.platform;
   const isIOSRuntime = runtimePlatform === "ios";
   const canShowLibrary = runtimePlatform != null || !isIOSHost || mobileCapabilitiesQuery.isSuccess;
-  const modelsReady = runtimePlatform == null || mobileCapabilitiesQuery.isSuccess;
+  const actions = clientActions(runtimePlatform);
 
   const projectsQuery = useInfiniteQuery({
     queryKey: ["projects", deferredSearch],
@@ -365,17 +369,22 @@ export function LibraryView() {
       if (uniquePaths.length > MAX_IMPORT_SELECTION) {
         return { kind: "selectionLimit" } satisfies ImportMutationResult;
       }
-      const beatBackendSelection = await beatBackendForAction();
-      const backendSelection = await chordBackendForImport();
+      const backend = autoProcessImports ? chordBackendForImport() : null;
+      const includeStemModel = runtimePlatform === "android"
+        ? defaultStemModel === "htdemucs_6s"
+        : stemModelResolved;
       const importPayload = {
         copy_into_project: true,
+        auto_process: autoProcessImports,
         ...(durableFormat.outputFormat ? { output_format: durableFormat.outputFormat } : {}),
-        beat_backend: beatBackendSelection.beat_backend,
-        chord_backend: backendSelection.backend,
-        stem_model: defaultStemModel,
-        ...(backendSelection.backend_fallback_from
-          ? { chord_backend_fallback_from: backendSelection.backend_fallback_from }
-          : {}),
+        ...(backend ? {
+          ...beatBackendForImport,
+          // Let the native backend choose its defaults while the device report is pending.
+          ...(runtimePlatform === "android" && backend.backend === "lv-chordia-submission"
+            ? {} : { chord_backend: backend.backend }),
+          ...(includeStemModel ? { stem_model: defaultStemModel } : {}),
+          ...(backend.backend_fallback_from ? { chord_backend_fallback_from: backend.backend_fallback_from } : {}),
+        } : {}),
       };
 
       if (selectedPaths.length === 1) {
@@ -436,9 +445,7 @@ export function LibraryView() {
         return;
       }
 
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["projects"] }),
-      ]);
+      await queryClient.invalidateQueries({ queryKey: ["projects"] });
       setImportNotice({
         activityLink: result.summary.importedCount > 0,
         kind: result.summary.failedCount ? "warning" : "summary",
@@ -488,17 +495,19 @@ export function LibraryView() {
             </p>
           ) : null}
         </div>
-        {canShowLibrary && !isIOSRuntime ? <div className="screen__title-block">
-          {!modelsReady && mobileCapabilitiesQuery.isPending ? <p role="status">Checking models…</p> : null}
-          {!modelsReady && mobileCapabilitiesQuery.isError ? <div role="alert">Could not check models. <button type="button" onClick={() => void mobileCapabilitiesQuery.refetch()}>Retry</button></div> : null}
+        {canShowLibrary && actions.importTracks ? <div className="screen__title-block">
           <button
+            aria-describedby={actions.importDownloadNotice && autoProcessImports ? "import-model-download" : undefined}
             className="button button--primary"
             onClick={() => importMutation.mutate()}
-            disabled={!modelsReady || importMutation.isPending || isProjectsLoading || isProjectsError}
+            disabled={importMutation.isPending || isProjectsLoading || isProjectsError}
           >
             {pendingImportCopy ? pendingImportCopy.buttonLabel : "Import Track(s)"}
             <Upload aria-hidden="true" className="button__icon" />
           </button>
+          {actions.importDownloadNotice && autoProcessImports ? (
+            <p className="screen__subtitle" id="import-model-download">Automatic processing may download large models on first use.</p>
+          ) : null}
           {pendingImportCopy ? (
             <p className="screen__subtitle" role="status" aria-live="polite">
               {pendingImportCopy.guidance}

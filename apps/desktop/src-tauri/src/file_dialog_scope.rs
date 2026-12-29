@@ -81,10 +81,23 @@ pub(crate) fn read_user_selected_json_file(
     app: &AppHandle,
     title: &str,
 ) -> Result<Option<String>, String> {
-    let Some(path) = pick_user_selected_json_file(app, title)? else {
+    let Some(selection) = app.dialog().file().set_title(title)
+        .add_filter(JSON_FILTER_NAME, &[JSON_EXTENSION]).blocking_pick_file()
+    else {
         return Ok(None);
     };
-    validate_user_selected_json_read_path(&path).map_err(|error| error.read_message())?;
+    let local = settings_read_target(&selection, cfg!(target_os = "android"))
+        .map_err(|error| error.read_message())?;
+    let Some(path) = local else {
+        let mut options = OpenOptions::new();
+        options.read(true);
+        let mut contents = String::new();
+        app.fs().open(selection, options)
+            .map_err(|_| "Could not open the selected settings document.")?
+            .read_to_string(&mut contents)
+            .map_err(|_| "Could not read the selected settings document.")?;
+        return Ok(Some(contents));
+    };
     let contents = fs::read_to_string(path)
         .map_err(|error| format!("Could not read selected settings file: {error}"))?;
     Ok(Some(contents))
@@ -127,15 +140,18 @@ pub(crate) fn write_user_selected_json_file(
 }
 
 // User-selected JSON snapshot/evidence files are the only allowed roots.
-fn pick_user_selected_json_file(app: &AppHandle, title: &str) -> Result<Option<PathBuf>, String> {
-    app.dialog()
-        .file()
-        .set_title(title)
-        .add_filter(JSON_FILTER_NAME, &[JSON_EXTENSION])
-        .blocking_pick_file()
-        .map(selected_file_path_to_local_path)
-        .transpose()
-        .map_err(|error| error.read_message().to_string())
+fn settings_read_target(
+    selection: &FilePath,
+    android: bool,
+) -> Result<Option<PathBuf>, JsonFilePathError> {
+    if android && matches!(selection, FilePath::Url(url)
+        if url.scheme() == "content" && url.has_host() && !url.path().is_empty())
+    {
+        return Ok(None);
+    }
+    let path = selected_file_path_to_local_path(selection.clone())?;
+    validate_user_selected_json_read_path(&path)?;
+    Ok(Some(path))
 }
 
 // Renderer supplies only a default name; native dialog supplies the destination.
@@ -492,6 +508,20 @@ mod tests {
             validate_user_selected_json_read_path(&symlink),
             Err(JsonFilePathError::ReadTargetSymlink)
         );
+    }
+
+    #[test]
+    fn only_android_can_read_the_selected_content_document() {
+        let document = FilePath::Url("content://picker/document/123".parse().unwrap());
+        assert_eq!(settings_read_target(&document, true), Ok(None));
+        assert_eq!(settings_read_target(&document, false), Err(JsonFilePathError::NonLocalFileSelection));
+        for reference in ["https://example.org/settings.json", "content:///settings.json"] {
+            let other = FilePath::Url(reference.parse().unwrap());
+            assert_eq!(settings_read_target(&other, true), Err(JsonFilePathError::NonLocalFileSelection));
+        }
+        let dir = TestDir::new("read-local-android");
+        let path = dir.path("settings.txt");
+        assert_eq!(settings_read_target(&FilePath::Path(path), true), Err(JsonFilePathError::WrongExtension));
     }
 
     #[test]

@@ -334,6 +334,30 @@ describe("mobile sync API adapter", () => {
     expect(request).not.toHaveProperty("destination");
   });
 
+  it("turns a structured Android duplicate into a Library error with just the project identity", async () => {
+    const api = await loadMobileApi();
+    const details = { project_id: "proj_123", project_name: "Demo Song" };
+    mockInvoke.mockRejectedValueOnce({ code: "DUPLICATE_PROJECT_SOURCE", details });
+    await expect(api.importProject({ source_path: "content://picker/song.wav" })).rejects.toMatchObject({
+      code: "DUPLICATE_PROJECT_SOURCE", details,
+      message: 'This project is already imported with name "Demo Song".',
+    });
+  });
+
+  it.each([
+    ["This project is already imported with name \"/private/song.wav\".", "IMPORT_FAILED", /free space/i],
+    [{ code: "DUPLICATE_PROJECT_SOURCE", details: { project_id: "/private/song.wav" } }, "IMPORT_FAILED", /free space/i],
+    [{ code: "IMPORT_READ_FAILED", message: "content://picker/song.wav" }, "IMPORT_READ_FAILED", /select the file again/i],
+    [{ code: "IMPORT_CONVERSION_FAILED" }, "IMPORT_CONVERSION_FAILED", /audio format/i],
+  ] as const)("keeps other Android import failures actionable and private (%#)", async (native, code, message) => {
+    const api = await loadMobileApi();
+    mockInvoke.mockRejectedValueOnce(native);
+    const error = await api.importProject({ source_path: "content://picker/song.wav" }).catch((failure: unknown) => failure);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).toMatchObject({ code, message: expect.stringMatching(message), details: null });
+    expect(String(error)).not.toMatch(/content:|private|song\.wav/);
+  });
+
   it("forwards advanced mobile import beat analysis", async () => {
     const api = await loadMobileApi();
 
@@ -344,6 +368,16 @@ describe("mobile sync API adapter", () => {
       } as const;
     await api.importProject(request);
     expect(mockInvoke).toHaveBeenCalledWith("mobile_import_project", { payload: request });
+  });
+
+  it("skips engine validation for a storage-only mobile import", async () => {
+    const api = await loadMobileApi();
+    const payload = {
+      source_path: "/music/song.wav", copy_into_project: true,
+      auto_process: false, chord_backend: "lv-chordia-submission",
+    };
+    await api.importProject(payload);
+    expect(mockInvoke).toHaveBeenCalledWith("mobile_import_project", { payload });
   });
 
   it("rejects LV Chordia mobile import before native invoke", async () => {
@@ -415,6 +449,23 @@ describe("mobile sync API adapter", () => {
     }));
     expect(mockInvoke).toHaveBeenCalledOnce();
     expect(mockInvoke).toHaveBeenCalledWith("mobile_capabilities", undefined);
+  });
+
+  it.each([
+    ["unchecked", "May download on first use."],
+    ["download-required", "Download required. Installs and verifies on first use for offline access."],
+    ["ready", "Verified and ready offline."],
+    ["corrupt", "Repair and verification run on next use."],
+  ] as const)("reports %s beat and chord model setup in Settings", async (status, expected) => {
+    const api = await loadMobileApi();
+    const report = { ...mobileCapabilities, beatThisAvailable: true, beatThisModelStatus: status, cremaModelStatus: status };
+    mockInvoke.mockResolvedValueOnce(report).mockResolvedValueOnce(report);
+    const beats = await api.listBeatBackends();
+    const chords = await api.listChordBackends();
+    expect(beats.backends.find((backend) => backend.id === "beat-this")?.description)
+      .toBe(expected);
+    expect(chords.backends.find((backend) => backend.id === "crema-advanced")?.description)
+      .toBe(`Crema 0.2.0 ONNX. ${expected}`);
   });
 
   it("reports Crema first-use status and forwards its exact chord request", async () => {

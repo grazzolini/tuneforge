@@ -22,6 +22,7 @@ from app.engines.lv_chordia import (
     lv_chordia_runtime_device,
 )
 from app.errors import AppError
+from app.services.runtime_capabilities import unqualified_windows_engine, windows_cpu_only
 
 ChordBackendSpeed = Literal["fast", "medium", "slow"]
 
@@ -118,6 +119,8 @@ class CremaChordBackend:
     )
 
     def availability(self) -> ChordBackendAvailability:
+        if windows_cpu_only():
+            return ChordBackendAvailability(False, unqualified_windows_engine(self.label))
         available, reason = crema_dependency_status(runtime_platform=get_settings().runtime_platform)
         return ChordBackendAvailability(available=available, unavailable_reason=reason)
 
@@ -160,6 +163,8 @@ class LVChordiaChordBackend:
     )
 
     def availability(self) -> ChordBackendAvailability:
+        if windows_cpu_only():
+            return ChordBackendAvailability(False, unqualified_windows_engine(self.label))
         available, reason = lv_chordia_dependency_status(runtime_platform=get_settings().runtime_platform)
         return ChordBackendAvailability(available=available, unavailable_reason=reason)
 

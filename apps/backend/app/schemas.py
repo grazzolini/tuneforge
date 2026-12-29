@@ -152,6 +152,7 @@ class ProjectSchema(_SyncTimestampSchemaMixin, BaseModel):
 
 class ProjectImportRequest(BaseModel):
     source_path: str
+    auto_process: bool = True
     copy_into_project: bool = True
     display_name: str | None = None
     output_format: DurableAudioFormat = "wav"
@@ -1096,6 +1097,7 @@ class ChordBackendSchema(BaseModel):
 
 
 class ChordBackendsResponse(BaseModel):
+    recommended_backend: str | None = None
     backends: list[ChordBackendSchema]
 
 
@@ -1114,6 +1116,7 @@ class BeatBackendSchema(BaseModel):
 
 
 class BeatBackendsResponse(BaseModel):
+    recommended_backend: str | None = None
     backends: list[BeatBackendSchema]
 
 
@@ -1132,6 +1135,7 @@ class StemModelSchema(BaseModel):
 
 
 class StemModelsResponse(BaseModel):
+    sections_unavailable_reason: str | None = None
     models: list[StemModelSchema]
 
 

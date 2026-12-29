@@ -176,9 +176,31 @@ Current mobile shape:
 React frontend -> Tauri commands -> embedded Rust/Kotlin backend -> Android media APIs -> SQLite/filesystem
 ```
 
-Mobile command handlers live in `apps/desktop/src-tauri/src/mobile_backend.rs`. They expose project, job, artifact, analysis, chords, lyrics, and capability-shaped responses where possible. Commands fail closed for unsupported generation paths.
+Mobile command handlers live in `apps/desktop/src-tauri/src/mobile_backend/`. They expose project, job, artifact, analysis, chords, lyrics, and capability-shaped responses where possible. Commands fail closed for unsupported generation paths.
 
 See [MOBILE.md](./MOBILE.md) for current mobile details.
+
+### Project workflows and runtime ownership
+
+Python service catalogs and the Rust mobile capability report own engine support and
+recommendations. A caller can use the Rust decisions and staged import jobs without a React
+screen. Another native client would still need its own command connection. The TypeScript
+adapter in `src/lib/capabilities.ts` maps these reports independently of preferences, jobs,
+cached model bytes and viewport width. `lib/capabilities.test.ts` exercises that mapping.
+
+| Workflow | Device capability and native ownership | Presentation, input and regression coverage |
+| --- | --- | --- |
+| Import and processing | Desktop uses the local HTTP service and native file dialog. Android uses document grants, app-private audio and its foreground FIFO. The iOS simulator supports synced playback only. Only the desktop client offers bulk actions. | The Library snapshots one setting per selection. Project and Activity combine prerequisites with job and edit state. See `test_projects.py`, Rust `mobile_backend::storage`, `App.library.test.tsx` and `App.activity.test.tsx`. |
+| Export | Limits and supported destinations determine selection. Desktop owns paths and overwrite prompts. Android owns a fresh provider grant and verifies one file. | Shared rows, names and job feedback use the saved audio set for chord context. `App.project-export.test.tsx` covers both pickers, including a desktop profile limited to one selection. |
+| Playback and practice | Audio adapters own playback sessions, command authorization and OS lifecycle. Existing results stay readable when generation is unavailable. | Width chooses a rail or a modal drawer. Pointer and keyboard access share tempo, Follow and transport actions. See `App.responsive-ui.test.tsx`, `App.mobile.test.tsx` and `App.output-routing-ui.test.tsx`. |
+| Project navigation | The shell retains desktop tabs and shortcuts. The Android app bar and platform Back dismiss the topmost control before leaving playback. | Rotation changes the practice controls without remounting playback. Focus and pending tempo edits are covered by `App.mobile.test.tsx`. |
+
+The Windows 11 x86_64 CPU fixture simulates a desktop profile with Built-in Beat Analysis,
+Built-in Chords, six-source Demucs and CPU Whisper. `test_projects.py` checks the jobs queued
+on import and verifies that the backend rejects unavailable engines and section detection.
+`App.settings-theme.test.tsx` uses mocks to check defaults, reset, import, manual processing,
+playback and export controls. These tests do not verify Windows packaging, model inference
+or audio playback on a Windows device.
 
 ## Backend Layers
 
@@ -324,7 +346,8 @@ Unknown jobs missing from active pages are reconciled by ID rather than assumed 
 
 Discovery polls jobs only. Once durable work is observed, the owner refreshes the affected project
 result queries while work runs and after terminal publication, including partial results. Model
-capability queries refresh at setup-stage changes and termination. Scope cleanup and runtime
+capability queries refresh at setup-stage changes and termination. The mobile report refresh runs
+independently so a slow device check cannot hold an import acknowledgment. Scope cleanup and runtime
 replacement dispose the shared scheduler; backend execution and cancellation remain runtime-owned.
 
 ## Contracts

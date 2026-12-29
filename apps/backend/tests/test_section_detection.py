@@ -328,8 +328,8 @@ def test_section_prewarm_cli_is_explicit(monkeypatch):
     [
         ("htdemucs_6s", "desktop", ["analyze", "stems", "chords", "lyrics", "sections"]),
         ("htdemucs_ft", "desktop", ["analyze", "stems", "chords", "lyrics"]),
-        ("htdemucs_6s", "android", ["analyze", "stems", "chords", "lyrics"]),
-        ("htdemucs_6s", "ios", ["analyze", "stems", "chords", "lyrics"]),
+        ("htdemucs_6s", "android", ["analyze", "chords", "lyrics"]),
+        ("htdemucs_6s", "ios", ["analyze", "chords", "lyrics"]),
     ],
 )
 def test_import_appends_sections_only_for_six_stem_model(

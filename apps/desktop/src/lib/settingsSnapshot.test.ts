@@ -21,11 +21,12 @@ function snapshot(version: number, preferences: Record<string, unknown>) {
 }
 
 describe("settings snapshot migrations", () => {
-  it("round-trips v5 with nondefault app, click, and preferred output settings", () => {
+  it("round-trips v6 with nondefault app, click, and preferred output settings", () => {
     const input = {
       exportedAt,
       preferences: {
         ...DEFAULT_PREFERENCES,
+        autoProcessImports: false,
         appOutputGain: 0.37,
         appOutputMuted: true,
         defaultOutputDeviceId: "pipewire:alsa_output.usb:é ",
@@ -41,8 +42,9 @@ describe("settings snapshot migrations", () => {
     } as const;
 
     expect(buildSettingsSnapshot(input)).toMatchObject({
-      version: 5,
+      version: 6,
       preferences: {
+        autoProcessImports: false,
         appOutputGain: 0.37,
         appOutputMuted: true,
         defaultOutputDeviceId: "pipewire:alsa_output.usb:é ",
@@ -55,8 +57,9 @@ describe("settings snapshot migrations", () => {
       },
     });
     expect(parseSettingsSnapshot(serializeSettingsSnapshot(input))).toMatchObject({
-      version: 5,
+      version: 6,
       preferences: {
+        autoProcessImports: false,
         appOutputGain: 0.37,
         appOutputMuted: true,
         defaultOutputDeviceId: "pipewire:alsa_output.usb:é ",
@@ -143,14 +146,25 @@ describe("settings snapshot migrations", () => {
       .toThrow("Unsupported settings file.");
   });
 
-  it("defaults preferred output for v1 through v4 and rejects unsupported v6", () => {
+  it("defaults preferred output for v1 through v4 and rejects unsupported v7", () => {
     for (const version of [1, 2, 3, 4]) {
       const { defaultOutputDeviceId, ...legacy } = DEFAULT_PREFERENCES;
       expect(defaultOutputDeviceId).toBeNull();
       expect(parseSettingsSnapshot(snapshot(version, legacy)).preferences.defaultOutputDeviceId)
         .toBeNull();
     }
-    expect(() => parseSettingsSnapshot(snapshot(6, DEFAULT_PREFERENCES)))
+    expect(() => parseSettingsSnapshot(snapshot(7, DEFAULT_PREFERENCES)))
+      .toThrow("Unsupported settings file.");
+  });
+
+  it("enables automatic processing for older backups and validates new backups", () => {
+    const { autoProcessImports, ...legacy } = DEFAULT_PREFERENCES;
+    expect(autoProcessImports).toBe(true);
+    for (const version of [1, 2, 3, 4, 5]) {
+      expect(parseSettingsSnapshot(snapshot(version, legacy)).preferences.autoProcessImports).toBe(true);
+    }
+    expect(() => parseSettingsSnapshot(snapshot(6, legacy))).toThrow("Unsupported settings file.");
+    expect(() => parseSettingsSnapshot(snapshot(6, { ...legacy, autoProcessImports: "yes" })))
       .toThrow("Unsupported settings file.");
   });
 

@@ -79,6 +79,27 @@ describe("export workspace utilities", () => {
     expect(audioSets[1]?.stems.map((stem) => stem.id)).toEqual(["vocals"]);
   });
 
+  it("limits new and restored drafts to one file when no package is supported", () => {
+    const options = {
+      audioSets: buildExportAudioSets([
+        artifact("source", "source_audio", createdAt),
+        artifact("vocals", "vocal_stem", createdAt, "source"),
+      ]),
+      selectedPrimaryArtifactId: "source",
+      filenameBase: "Practice",
+      capabilities: capabilities({ destinations: ["single_file"] }),
+      defaultOutputFormat: "wav",
+    };
+    const draft = defaultExportWorkspaceState(options);
+    expect(draft?.selectedArtifactIds).toEqual(["source"]);
+    if (!draft) throw new Error("Expected a draft");
+    expect(reconcileExportWorkspaceState({
+      ...options,
+      storedState: { ...draft, selectedGeneratedDocumentIds: ["lyrics"], destinationType: "folder" },
+      availableGeneratedDocumentIds: new Set(["lyrics"]),
+    })).toEqual({ state: draft, recovery: true });
+  });
+
   it("recognizes exact presets and keeps manual subsets custom", () => {
     const [audioSet] = buildExportAudioSets([
       artifact("source", "source_audio", "2026-08-13T10:00:00Z"),

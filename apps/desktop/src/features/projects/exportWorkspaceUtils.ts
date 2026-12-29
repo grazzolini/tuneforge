@@ -74,6 +74,13 @@ export function androidAudioExportUnavailableReason(artifact: ArtifactSchema) {
   return null;
 }
 
+export function exportSelectionLimit(capabilities: ExportCapabilities) {
+  const packages = capabilities.destinations.some(
+    ({ available, id }) => available && (id === "folder" || id === "zip"),
+  );
+  return packages ? capabilities.max_artifact_count ?? null : Math.min(capabilities.max_artifact_count ?? 1, 1);
+}
+
 function capCombinedSelection(
   artifactIds: string[],
   documentIds: GeneratedExportDocumentId[],
@@ -122,7 +129,7 @@ export function defaultExportWorkspaceState({
       capabilities.platform !== "android" || !androidAudioExportUnavailableReason(artifact)
     )
     .map((artifact) => artifact.id);
-  const maxArtifactCount = capabilities.max_artifact_count;
+  const maxArtifactCount = exportSelectionLimit(capabilities);
   const selectedArtifactIds = maxArtifactCount === null || maxArtifactCount === undefined
     ? artifactOrder
     : artifactOrder.slice(0, Math.max(1, maxArtifactCount));
@@ -163,7 +170,7 @@ export function reconcileExportWorkspaceState({
     selectedGeneratedDocumentIds = capCombinedSelection(
       [],
       selectedGeneratedDocumentIds,
-      capabilities.max_artifact_count,
+      exportSelectionLimit(capabilities),
     ).documentIds;
     const outputFormat = storedState?.outputFormat && availableFormats.has(storedState.outputFormat)
       ? storedState.outputFormat
@@ -224,7 +231,7 @@ export function reconcileExportWorkspaceState({
     .map((artifact) => artifact.id);
   const savedIds = new Set(storedState.selectedArtifactIds);
   let selectedArtifactIds = artifactOrder.filter((id) => savedIds.has(id));
-  const maxArtifactCount = capabilities.max_artifact_count;
+  const maxArtifactCount = exportSelectionLimit(capabilities);
   if (maxArtifactCount !== null && maxArtifactCount !== undefined) {
     selectedArtifactIds = selectedArtifactIds.slice(0, Math.max(0, maxArtifactCount));
   }

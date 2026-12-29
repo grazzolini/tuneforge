@@ -1871,85 +1871,110 @@
   gap: 0.8rem;
 }
 
-.playback-workspace--focus {
-  grid-template-columns: 3.75rem minmax(0, 1fr);
-}
-
-.playback-workspace--focus .playback-practice-rail {
-  --panel-padding: 0.5rem;
-  overflow: hidden;
-  opacity: 1;
-  pointer-events: auto;
-  transform: none;
-}
-
-.playback-workspace--focus:has(.playback-practice-rail:hover),
-.playback-workspace--focus:has(.playback-practice-rail:focus-within) {
-  grid-template-columns: minmax(16rem, 20rem) minmax(0, 1fr);
-}
-
 .playback-practice-rail__focus-icons {
   display: none;
 }
 
-.playback-workspace--focus .playback-practice-rail__focus-icons {
-  display: grid;
-  position: absolute;
-  z-index: 2;
-  inset-block-start: 0.5rem;
-  inset-inline: 0.5rem;
-  gap: 0.55rem;
-  outline: none;
+@media (hover: hover) and (pointer: fine) {
+  .playback-workspace--focus {
+    grid-template-columns: 3.75rem minmax(0, 1fr);
+  }
+
+  .playback-workspace--focus .playback-practice-rail {
+    --panel-padding: 0.5rem;
+    overflow: hidden;
+    opacity: 1;
+    pointer-events: auto;
+    transform: none;
+  }
+
+  .playback-workspace--focus:has(.playback-practice-rail:hover),
+  .playback-workspace--focus:has(.playback-practice-rail:focus-within) {
+    grid-template-columns: minmax(16rem, 20rem) minmax(0, 1fr);
+  }
+
+  .playback-workspace--focus .playback-practice-rail__focus-icons {
+    display: grid;
+    position: absolute;
+    z-index: 2;
+    inset-block-start: 0.5rem;
+    inset-inline: 0.5rem;
+    gap: 0.55rem;
+    outline: none;
+  }
+
+  .playback-practice-rail__focus-icons span {
+    display: inline-grid;
+    inline-size: 2.25rem;
+    block-size: 2.25rem;
+    place-items: center;
+    border: 1px solid color-mix(in srgb, var(--divider) 82%, transparent);
+    border-radius: 14px;
+    background: color-mix(in srgb, var(--panel-strong) 76%, transparent);
+    color: var(--muted);
+  }
+
+  .playback-practice-rail__focus-icons svg {
+    inline-size: 1.08rem;
+    block-size: 1.08rem;
+  }
+
+  .playback-workspace--focus .playback-practice-rail__content {
+    overflow: hidden;
+    opacity: 0;
+    pointer-events: none;
+    visibility: hidden;
+  }
+
+  .playback-workspace--focus:has(.playback-practice-rail:hover) .playback-practice-rail,
+  .playback-workspace--focus:has(.playback-practice-rail:focus-within) .playback-practice-rail {
+    --panel-padding: 1rem;
+  }
+
+  .playback-workspace--focus:has(.playback-practice-rail:hover) .playback-practice-rail__focus-icons,
+  .playback-workspace--focus:has(.playback-practice-rail:focus-within) .playback-practice-rail__focus-icons {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .playback-workspace--focus:has(.playback-practice-rail:hover) .playback-practice-rail__content,
+  .playback-workspace--focus:has(.playback-practice-rail:focus-within) .playback-practice-rail__content {
+    overflow: auto;
+    opacity: 1;
+    pointer-events: auto;
+    visibility: visible;
+  }
+
+  .playback-workspace--focus .playback-practice-surface__header:not(:focus-within) {
+    max-height: 0;
+    opacity: 0;
+    overflow: hidden;
+    pointer-events: none;
+    transform: translateY(-0.4rem);
+  }
 }
 
-.playback-practice-rail__focus-icons span {
-  display: inline-grid;
-  inline-size: 2.25rem;
-  block-size: 2.25rem;
-  place-items: center;
-  border: 1px solid color-mix(in srgb, var(--divider) 82%, transparent);
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--panel-strong) 76%, transparent);
-  color: var(--muted);
-}
+@media (any-pointer: coarse) and (min-width: 721px) {
+  .playback-practice-rail--desktop :is(button, input, select),
+  .playback-practice-surface__header :is(button, select),
+  .playback-transport-dock :is(button, input),
+  .narrow-playback-controls {
+    min-block-size: 48px;
+  }
 
-.playback-practice-rail__focus-icons svg {
-  inline-size: 1.08rem;
-  block-size: 1.08rem;
-}
+  .playback-practice-rail--desktop .playback-stem-card__controls > .chip,
+  .playback-practice-rail--desktop :is(.output-volume__mute, .output-volume__percentage),
+  .playback-transport-dock :is(.transport__button, .output-volume__mute, .output-volume__percentage) {
+    min-inline-size: 48px;
+    min-block-size: 48px;
+  }
 
-.playback-workspace--focus .playback-practice-rail__content {
-  overflow: hidden;
-  opacity: 0;
-  pointer-events: none;
-  visibility: hidden;
-}
-
-.playback-workspace--focus:has(.playback-practice-rail:hover) .playback-practice-rail,
-.playback-workspace--focus:has(.playback-practice-rail:focus-within) .playback-practice-rail {
-  --panel-padding: 1rem;
-}
-
-.playback-workspace--focus:has(.playback-practice-rail:hover) .playback-practice-rail__focus-icons,
-.playback-workspace--focus:has(.playback-practice-rail:focus-within) .playback-practice-rail__focus-icons {
-  opacity: 0;
-  pointer-events: none;
-}
-
-.playback-workspace--focus:has(.playback-practice-rail:hover) .playback-practice-rail__content,
-.playback-workspace--focus:has(.playback-practice-rail:focus-within) .playback-practice-rail__content {
-  overflow: auto;
-  opacity: 1;
-  pointer-events: auto;
-  visibility: visible;
-}
-
-.playback-workspace--focus .playback-practice-surface__header {
-  max-height: 0;
-  opacity: 0;
-  overflow: hidden;
-  pointer-events: none;
-  transform: translateY(-0.4rem);
+  .playback-workspace--practice .output-volume__range,
+  .playback-workspace--practice .output-volume__range input[type="range"],
+  .playback-transport-dock .transport__scrubber input[type="range"] {
+    block-size: 48px;
+    margin-block: 0;
+  }
 }
 
 .playback-practice-body--chords {
@@ -2347,30 +2372,13 @@
     display: inline-flex;
   }
 
-  .playback-workspace--practice {
-    grid-template-columns: 1fr;
-    grid-template-rows: minmax(0, 7rem) minmax(0, 1fr) auto;
-    grid-template-areas:
-      "rail"
-      "surface"
-      "transport";
-  }
-
+  .playback-workspace--practice,
   .playback-workspace--focus {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr) auto;
     grid-template-areas:
       "surface"
       "transport";
-  }
-
-  .playback-workspace--focus .playback-practice-rail {
-    display: none;
-  }
-
-  .playback-practice-rail {
-    max-height: 7rem;
-    position: static;
   }
 
   .playback-practice-surface__header {
@@ -2394,6 +2402,108 @@
   }
 }
 
+@media (min-width: 721px) and (max-width: 1100px) {
+  .project-screen--playback {
+    --screen-gap: 0.65rem;
+    min-height: 32rem;
+  }
+
+  .project-screen--playback .screen__header--compact {
+    flex-direction: row;
+    align-items: center;
+    gap: 0.6rem;
+    margin-bottom: 0;
+  }
+
+  .screen__header--compact .screen__title-block,
+  .screen__header--compact .title-row {
+    min-width: 0;
+  }
+
+  .screen__header--compact .title-row h1 {
+    flex: 1 1 10rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .playback-workspace--practice {
+    --panel-padding: 0.75rem;
+    gap: 0.6rem;
+  }
+
+  .playback-practice-surface {
+    gap: 0.5rem;
+    overflow-y: auto;
+  }
+
+  .playback-practice-surface__header {
+    flex: 0 0 auto;
+    grid-template-columns: minmax(8rem, auto) minmax(0, 1fr);
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .playback-practice-surface__header h2 {
+    margin: 0;
+    font-size: 1.25rem;
+  }
+
+  .playback-practice-surface__controls,
+  .playback-practice-actions {
+    flex-flow: row wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.4rem;
+    min-width: 0;
+  }
+
+  .playback-practice-actions :is(button, .chip),
+  .playback-mode-toggle__button {
+    padding: 0.42rem 0.6rem;
+  }
+
+  .playback-practice-surface .playback-practice-body {
+    min-height: 9rem;
+    overflow-y: auto;
+  }
+
+  .playback-practice-body .lead-sheet {
+    min-height: 0;
+    max-height: none;
+  }
+
+  .playback-transport-dock .transport:not(.transport--mobile) {
+    grid-template-columns: minmax(0, 1fr) minmax(12rem, 15rem);
+    grid-template-areas:
+      "controls tempo"
+      "timeline volume";
+    gap: 0.5rem 1rem;
+  }
+
+  .transport:not(.transport--mobile) .transport__controls {
+    grid-area: controls;
+  }
+
+  .transport:not(.transport--mobile) .transport__tempo {
+    grid-area: tempo;
+    justify-self: end;
+  }
+
+  .transport:not(.transport--mobile) .transport__timeline {
+    display: block;
+    grid-area: timeline;
+  }
+
+  .transport:not(.transport--mobile) .transport__scrubber {
+    gap: 0.2rem;
+  }
+
+  .transport:not(.transport--mobile) .output-volume {
+    grid-area: volume;
+  }
+}
+
 @media (max-width: 720px) {
   .project-screen--playback {
     height: auto;
@@ -2402,21 +2512,13 @@
 
   .playback-workspace--practice {
     flex: 0 0 auto;
-    grid-template-rows: minmax(0, 2.75rem) auto auto;
-    overflow: visible;
-  }
-
-  .playback-workspace--focus {
     grid-template-rows: auto auto;
+    overflow: visible;
   }
 
   .playback-practice-surface {
     height: auto;
     overflow: visible;
-  }
-
-  .playback-practice-rail {
-    max-height: 2.75rem;
   }
 
   .playback-practice-surface__header {

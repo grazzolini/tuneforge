@@ -2207,7 +2207,15 @@ export type TuneForgeClient = {
 };
 
 let client = createClient<paths>({ baseUrl: apiBaseUrl });
+export function mobileAnalysisModelDescription(status: MobileCapabilities["beatThisModelStatus"]) {
+  if (status === "ready") return "Verified and ready offline.";
+  if (status === "corrupt") return "Repair and verification run on next use.";
+  if (status === "download-required") return "Download required. Installs and verifies on first use for offline access.";
+  return "May download on first use.";
+}
+
 const mobileChordBackendsResponse = (capabilities: MobileCapabilities): ChordBackendsResponse => ({
+  recommended_backend: capabilities.recommendedChordBackend,
   backends: [
     {
       availability: "available",
@@ -2241,13 +2249,9 @@ const mobileChordBackendsResponse = (capabilities: MobileCapabilities): ChordBac
         supportsNoChord: true,
         supportsSevenths: true,
       },
-      description: capabilities.cremaModelStatus === "ready"
-        ? "Crema 0.2.0 ONNX. Verified and ready offline."
-        : capabilities.cremaModelStatus === "corrupt"
-          ? "Crema 0.2.0 ONNX. Repair and verification run on next use."
-          : capabilities.cremaModelStatus === "download-required"
-            ? "Crema 0.2.0 ONNX. Installs and verifies on first use (2.1 MB download unless bundled)."
-            : "Crema 0.2.0 ONNX. Unavailable on this device/build — choose Built-in Chords.",
+      description: capabilities.cremaAvailable
+        ? `Crema 0.2.0 ONNX. ${mobileAnalysisModelDescription(capabilities.cremaModelStatus)}`
+        : "Crema 0.2.0 ONNX. Unavailable on this device/build — choose Built-in Chords.",
       desktopOnly: false,
       experimental: true,
       id: "crema-advanced",
@@ -2277,6 +2281,7 @@ const mobileChordBackendsResponse = (capabilities: MobileCapabilities): ChordBac
   ],
 });
 const mobileBeatBackendsResponse = (capabilities: MobileCapabilities): BeatBackendsResponse => ({
+  recommended_backend: capabilities.recommendedBeatBackend,
   backends: [
     {
       availability: "available",
@@ -2296,13 +2301,9 @@ const mobileBeatBackendsResponse = (capabilities: MobileCapabilities): BeatBacke
         ? "available"
         : "unavailable",
       available: capabilities.platform === "android" && capabilities.beatThisAvailable === true,
-      description: capabilities.beatThisModelStatus === "ready"
-        ? "Advanced Beat Analysis model ready offline (9.4 MB)."
-        : capabilities.beatThisModelStatus === "corrupt"
-          ? "Advanced Beat Analysis will repair and verify its 9.4 MB model on next use."
-          : capabilities.beatThisModelStatus === "download-required"
-            ? "Advanced Beat Analysis downloads and verifies its 9.4 MB model on first use."
-            : "Advanced Beat Analysis is unavailable on this device.",
+      description: capabilities.beatThisAvailable
+        ? mobileAnalysisModelDescription(capabilities.beatThisModelStatus)
+        : "Advanced Beat Analysis is unavailable on this device.",
       desktopOnly: false,
       experimental: true,
       id: "beat-this",
@@ -2315,6 +2316,7 @@ const mobileBeatBackendsResponse = (capabilities: MobileCapabilities): BeatBacke
   ],
 });
 const mobileStemModelsResponse = (available: boolean): StemModelsResponse => ({
+  sections_unavailable_reason: "Section detection is available on desktop only.",
   models: [
     {
       availability: available ? "available" : "unavailable",
@@ -2384,6 +2386,36 @@ function isTauriRuntime() {
 
 async function invokeMobile<T>(command: string, args?: Record<string, unknown>) {
   return invoke<T>(command, args);
+}
+
+function mobileImportError(error: unknown): ApiError {
+  const native = asRecord(error);
+  if (native?.code === "DUPLICATE_PROJECT_SOURCE") {
+    const details = asRecord(native.details);
+    const id = details?.project_id;
+    const name = details?.project_name;
+    if (typeof id === "string" && /^[\w-]+$/.test(id)
+      && typeof name === "string" && name.trim() && !/[/\\]/.test(name)) {
+      return new ApiError({
+        code: native.code,
+        message: 'This project is already imported with name "' + name + '".',
+        details: { project_id: id, project_name: name },
+      });
+    }
+  }
+  if (native?.code === "IMPORT_READ_FAILED") {
+    return new ApiError({
+      code: native.code, message: "TuneForge could not read the audio. Select the file again.", details: null,
+    });
+  }
+  if (native?.code === "IMPORT_CONVERSION_FAILED") {
+    return new ApiError({
+      code: native.code, message: "TuneForge could not convert this track. Check the audio format.", details: null,
+    });
+  }
+  return new ApiError({
+    code: "IMPORT_FAILED", message: "Check the available free space and try importing again.", details: null,
+  });
 }
 
 function createHttpTuneForgeClient(): TuneForgeClient {
@@ -2581,8 +2613,13 @@ function createMobileTuneForgeClient(platform: "android" | "ios"): TuneForgeClie
     listProjects: (params?: ListProjectsParams) =>
       invokeMobile("mobile_list_projects", { params: params ?? null }),
     importProject: async (body: ProjectImportRequest) => {
-      requireSupportedMobileChordBackend(body);
-      return invokeMobile("mobile_import_project", { payload: body });
+      if (platform === "ios") throw unsupportedRuntimeError("Track import");
+      if (body.auto_process !== false) requireSupportedMobileChordBackend(body);
+      try {
+        return await invokeMobile<components["schemas"]["ProjectResponse"]>("mobile_import_project", { payload: body });
+      } catch (error) {
+        throw mobileImportError(error);
+      }
     },
     getProject: (projectId: string) => invokeMobile("mobile_get_project", { projectId }),
     updateProject: (projectId: string, body: ProjectUpdateRequest) =>

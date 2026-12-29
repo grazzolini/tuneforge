@@ -348,6 +348,7 @@ fn store_analysis_result(
         .execute_batch("BEGIN IMMEDIATE")
         .map_err(|error| error.to_string())?;
     let publish = (|| -> Result<(), String> {
+        require_sync_editable_project(connection, &project.id)?;
         validate_processing_revision(connection, &project.id, "analyze", job_id)?;
         let current_source: (String, Option<String>, String) = connection.query_row(
             "SELECT artifacts.path, artifacts.content_sha256, projects.imported_path FROM artifacts JOIN projects ON projects.id = artifacts.project_id WHERE artifacts.id = ?1 AND artifacts.project_id = ?2 AND artifacts.type = 'source_audio'",
@@ -526,6 +527,7 @@ fn store_chord_timeline(
         .execute_batch("BEGIN IMMEDIATE")
         .map_err(|error| error.to_string())?;
     let publish = (|| -> Result<ChordStoreOutcome, String> {
+        require_sync_editable_project(connection, &project.id)?;
         validate_processing_revision(connection, &project.id, "chords", job_id)?;
         let current_source: (String, String, Option<String>) = connection.query_row(
             "SELECT artifacts.path, projects.imported_path, artifacts.content_sha256 FROM artifacts JOIN projects ON projects.id = artifacts.project_id WHERE artifacts.id = ?1 AND artifacts.project_id = ?2 AND artifacts.type = 'source_audio'",
@@ -1055,9 +1057,13 @@ fn analysis_cancel_requested(connection: &Connection, job_id: &str) -> Result<bo
         .map_err(|error| error.to_string())
 }
 
-fn resolve_mobile_chord_backend(value: Option<&str>) -> Result<&'static str, String> {
+pub(super) const DEFAULT_BEAT_ENGINE: &str = "beat-this";
+pub(super) const DEFAULT_CHORD_ENGINE: &str = "crema-advanced";
+
+pub(super) fn resolve_mobile_chord_backend(value: Option<&str>) -> Result<&'static str, String> {
     match value.unwrap_or("default").trim() {
-        "default" | "fast" | "tuneforge-fast" | "librosa" => Ok("tuneforge-fast"),
+        "default" => Ok(DEFAULT_CHORD_ENGINE),
+        "fast" | "tuneforge-fast" | "librosa" => Ok("tuneforge-fast"),
         "advanced" | "crema" | "crema-advanced" => Ok("crema-advanced"),
         _ => Err("Selected chord backend is unavailable on Android.".to_string()),
     }
@@ -1108,7 +1114,7 @@ fn finish_preserved_chord_job(
     Ok(())
 }
 
-fn run_chord_job(
+pub(super) fn run_chord_job(
     root: PathBuf,
     job_id: String,
     project: ProjectSchema,
@@ -1269,7 +1275,7 @@ fn run_chord_job(
     }
 }
 
-fn run_analysis_job(
+pub(super) fn run_analysis_job(
     root: PathBuf,
     job_id: String,
     project: ProjectSchema,
@@ -1382,7 +1388,7 @@ pub fn mobile_submit_analyze(
     let beat_backend = payload
         .get("beat_backend")
         .and_then(Value::as_str)
-        .unwrap_or("beat-this")
+        .unwrap_or(DEFAULT_BEAT_ENGINE)
         .to_string();
     if !matches!(beat_backend.as_str(), "built-in" | "beat-this") {
         return Ok(JobResponse {
@@ -1980,6 +1986,16 @@ mod tuning_tests {
         assert_eq!(metadata["preprocessing"], stored["preprocessing"]);
         assert_eq!(metadata["runtime"], "executorch-1.4.0-xnnpack");
         assert!(metadata["model_sha256"].is_string());
+
+        let blocked = create_running_job(&reopened, &project_id, "analyze", Some(source.id.clone())).unwrap();
+        let prior = super::super::storage::current_result_revision(&reopened, &project_id, "analysis").unwrap().unwrap();
+        reopened.execute("UPDATE projects SET sync_status='conflict' WHERE id=?1", params![project_id]).unwrap();
+        assert!(store_analysis_result(
+            &reopened, &root, &project, &source, &features, None, "built-in", &blocked.id,
+        ).unwrap_err().contains("locked by sync"));
+        assert_eq!(get_analysis_value(&reopened, &project_id).unwrap().unwrap()["tempo_bpm"], 120.0);
+        assert_eq!(super::super::storage::current_result_revision(&reopened, &project_id, "analysis")
+            .unwrap().unwrap().revision_id, prior.revision_id);
         drop(reopened);
         let _ = fs::remove_dir_all(root);
     }
@@ -2111,6 +2127,18 @@ mod tuning_tests {
                 .unwrap();
         assert_eq!(revision.payload["backend"], "tuneforge-fast");
         assert_eq!(revision.payload["timeline"][0]["label"], "C");
+
+        let blocked = create_running_job(&connection, &project_id, "chords", Some(source.id.clone())).unwrap();
+        connection.execute("UPDATE projects SET sync_status='conflict' WHERE id=?1", params![project_id]).unwrap();
+        assert!(store_chord_timeline(
+            &connection, &root, &project, &source, vec![json!({"label": "Am"})],
+            "tuneforge-fast", json!({}), true, "Native CPU", 0.5, &blocked.id,
+        ).err().unwrap().contains("locked by sync"));
+        assert_eq!(super::super::storage::current_result_revision(&connection, &project_id, "chords")
+            .unwrap().unwrap().revision_id, revision.revision_id);
+        assert_eq!(connection.query_row("SELECT timeline_json FROM chord_timelines WHERE project_id=?1",
+            params![project_id], |row| row.get::<_, String>(0)).unwrap(), revision.payload["timeline"].to_string());
+        connection.execute("UPDATE projects SET sync_status='local' WHERE id=?1", params![project_id]).unwrap();
 
         let cancelled =
             create_running_job(&connection, &project_id, "chords", Some("source".into())).unwrap();

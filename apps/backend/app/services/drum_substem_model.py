@@ -16,6 +16,7 @@ from urllib.request import urlopen
 from app.config import get_settings
 from app.engines.drumsep_identity import CONVERTER_VERSION, RAW_SHA256, RAW_SIZE_BYTES
 from app.errors import JobCancelledError
+from app.services.runtime_capabilities import windows_cpu_only
 from app.services.stem_models import configured_stem_model_repo
 from app.utils.hashing import file_sha256
 from app.utils.model_cache import (
@@ -308,7 +309,9 @@ def _resolve_locked_google_checkpoint(
 
 
 def drumsep_capabilities() -> dict[str, object]:
-    platform_supported = get_settings().runtime_platform not in {"android", "ios", "mobile"} and sys.platform in {
+    platform_supported = (
+        not windows_cpu_only() and get_settings().runtime_platform not in {"android", "ios", "mobile"}
+    ) and sys.platform in {
         "darwin", "linux"
     }
     try:

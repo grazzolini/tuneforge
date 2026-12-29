@@ -149,10 +149,10 @@ metadata when available, otherwise local development resolves them with `git des
 
 `GET /api/v1/beat-backends`
 
-Returns available Advanced Beat Analysis and Built-in Beat Analysis backends. Built-in Beat Analysis
-is always expected to be available. Advanced Beat Analysis is the default desktop/dev/package
-request, but may be unavailable when desktop-only dependencies are explicitly excluded, unsupported,
-or missing.
+Returns `backends`, each with an availability flag and an optional reason. The optional
+`recommended_backend` names the default for a fresh selection. Qualified builds recommend
+`beat-this`. A profile without that engine can recommend `built-in`. A supported engine can
+download and verify weights during a job.
 
 ## Chord Backends
 
@@ -160,7 +160,9 @@ or missing.
 
 `GET /api/v1/chord-backends`
 
-Returns available chord backends and capability metadata. Built-in chords are always expected to be available. Advanced Chords is the default desktop/dev/package engine, but may be unavailable when desktop-only dependencies are explicitly excluded, unsupported, missing, or the runtime platform is mobile.
+Returns `backends` with capability metadata, availability and reasons. The optional
+`recommended_backend` usually names `crema-advanced`. Profiles without qualified Crema
+support can recommend `tuneforge-fast`.
 
 ## Stem Models
 
@@ -168,7 +170,10 @@ Returns available chord backends and capability metadata. Built-in chords are al
 
 `GET /api/v1/stem-models`
 
-Returns supported stem models and availability metadata. Labels are `Default (6 stems model)` for `htdemucs_6s` and `2 stems model` for `htdemucs_ft`.
+Returns `models` with availability, reasons and a `default` flag. The six-source model is
+`htdemucs_6s` and the vocals/instrumental model is `htdemucs_ft`. A nonempty
+`sections_unavailable_reason` explains why this runtime cannot queue section detection,
+even with six source stems.
 
 ### Vocal refinement
 
@@ -648,13 +653,15 @@ Staged import does not enqueue analysis, chord, lyrics, stem, or other generatio
 
 `POST /api/v1/projects/import`
 
-Creates a project from a source path and queues initial analysis, chord, lyrics, and source stem jobs.
-Desktop imports selecting `htdemucs_6s` append named section detection after lyrics. Two-source imports skip
-section detection. Generated candidates are stored separately from accepted song sections.
+Creates a playable local project from the selected file. With automatic processing enabled,
+the service stages analysis, supported source stems, chords and lyrics in order. It appends
+section detection only for qualified builds using `htdemucs_6s`. The runner receives the jobs
+after commit. Generated section candidates remain separate from accepted song sections.
 
 Request fields:
 
 - `source_path`
+- `auto_process` defaults to `true`. Set it to `false` to store audio without scheduling processing or downloading models.
 - `copy_into_project`
 - `display_name`
 - `output_format` - `wav`, `flac`, `mp3`, or `m4a`; defaults to `wav`.
@@ -665,11 +672,14 @@ Request fields:
 
 Response: `ProjectResponse`.
 
-`stem_model` is optional. Desktop imports send the user's default stem model so automatic source stems match
-manual stem generation preferences; if omitted, the backend stem model default is used. `beat_backend`
-defaults to `beat-this`. An Advanced Beat Analysis dependency, checkpoint download/load, runtime, or
-unusable-timing failure fails the analysis job; the backend does not switch to Built-in Beat Analysis.
-Chord backend fields follow the same validation as explicit chord generation.
+Desktop imports send the saved engine choices when processing is enabled. Omitted selections
+use runtime defaults. An explicit `beat-this` selection on a supported platform stays with the
+analysis job. If the optional dependency is missing, the job reports the error after the project
+is saved. Windows CPU imports use `built-in` even when the request specifies `beat-this`.
+If a selected chord engine is unavailable at admission, automatic import
+uses Built-in Chords and records the original selection in `chord_backend_fallback_from`.
+An inference or download failure leaves the project playable. Retrying an explicit action
+keeps its engine. Disabling automatic processing has no effect on manual or bulk jobs.
 
 `source_path` records where the user imported the file from on this install. Sync treats it as local provenance, not a durable source of original bytes or an operational sync input. `copy_into_project=false` is accepted for compatibility, but new imports still create an app-managed durable source artifact under the project root. Project identity remains derived from the original selected bytes; the artifact hash describes the encoded durable bytes.
 
@@ -733,7 +743,8 @@ Request fields:
 
 Response: `JobResponse`.
 
-`beat_backend` defaults to `beat-this`. Analysis jobs expose the selected backend in `beat_backend`.
+The service uses the recommended beat engine when the request omits `beat_backend`. Explicitly
+unavailable selections are rejected before queueing. Analysis jobs expose their `beat_backend`.
 Pending jobs reconstructed without a selection adopt Advanced Beat Analysis; legacy completed jobs
 without a backend remain readable as Built-in Beat Analysis.
 

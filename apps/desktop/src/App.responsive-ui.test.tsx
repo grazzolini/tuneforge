@@ -4,12 +4,14 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   findAudioByArtifactId,
   markAudioReady,
+  installMatchMediaMock,
   mockGetMobileCapabilities,
   renderApp,
   resetAppTestHarness,
 } from "./test/appTestHarness";
 
 function enableAndroidRuntime() {
+  installMatchMediaMock(true);
   mockGetMobileCapabilities.mockResolvedValue({
     platform: "android",
     mediaBackend: "android_media_codec",
@@ -129,6 +131,24 @@ describe("Desktop app responsive UI revamp", () => {
     expect(actions).not.toBeNull();
     expect(heading).not.toContainElement(lyricsFollow);
     expect(actions).toContainElement(lyricsFollow);
+  });
+
+  it("keeps desktop tabs, keyboard access and one practice panel at narrow widths", async () => {
+    installMatchMediaMock(true);
+    const user = userEvent.setup();
+    renderApp(["/projects/proj_123"]);
+    await user.click(await screen.findByRole("tab", { name: "Playback" }));
+    expect(screen.getByRole("tab", { name: "Project" })).toBeVisible();
+    const trigger = screen.getByRole("button", { name: "Open Practice Controls" });
+    trigger.focus();
+    await user.keyboard("{Enter}");
+    const dialog = screen.getByRole("dialog", { name: "Practice Controls" });
+    expect(within(dialog).getByRole("button", { name: "Close Practice Controls" })).toHaveFocus();
+    expect(document.querySelectorAll("[data-practice-controls-variant]")).toHaveLength(1);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(trigger).toHaveFocus());
+    expect(dialog).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Playback" })).toHaveAttribute("aria-selected", "true");
   });
 
   it("uses a two-part mobile transport without duplicating Practice Controls tempo", async () => {

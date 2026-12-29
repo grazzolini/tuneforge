@@ -188,7 +188,12 @@ def test_top_level_array_response_components_are_classified_for_pagination() -> 
 def test_existing_list_response_components_do_not_add_pagination_metadata() -> None:
     openapi = app.openapi()
     components = openapi["components"]["schemas"]
-    additional_properties = {"SongSectionsResponse": {"has_detected_sections"}}
+    additional_properties = {
+        "BeatBackendsResponse": {"recommended_backend"},
+        "ChordBackendsResponse": {"recommended_backend"},
+        "SongSectionsResponse": {"has_detected_sections"},
+        "StemModelsResponse": {"sections_unavailable_reason"},
+    }
 
     for schema_name, list_field, field_required in LIST_RESPONSE_CONTRACTS.values():
         component_schema = components[schema_name]

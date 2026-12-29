@@ -77,7 +77,14 @@ See [MOBILE.md](./MOBILE.md) for current mobile architecture notes.
 
 - Accept local media paths on desktop.
 - Accept Android file/content URIs on mobile where the mobile shell supports them.
-- Copy or reference source media according to the import request.
+- Save app-managed audio and prepare playback independently of model checks.
+- Enable **Automatically process new imports** by default. Apply the choice to future selections.
+  A new Android song queues analysis, chords, six-source stems and lyrics. Desktop queues analysis,
+  supported stems, chords and lyrics, then sections on qualified six-source builds.
+- Describe the queued jobs in Settings. When automatic processing is on, warn in the Android
+  Library that first use may require large model downloads. Reuse verified models offline.
+- Keep manual actions available when automatic processing is off. Opening, syncing or importing
+  a duplicate starts no new processing. Keep playable audio and previous results after a failure.
 - Store project records, source metadata, generated artifacts, and job history locally.
 - Support project rename and source-key override updates.
 
@@ -119,11 +126,14 @@ Capo-relative display is a harmonic presentation feature. It should not alter au
 
 ### Lyrics
 
-- Generate lyrics locally with Whisper on desktop.
+- Generate lyrics locally with Whisper on desktop and Android.
 - Store source and edited transcript segments.
 - Preserve user edits during transcript refresh unless replacement is explicitly requested.
-- Support playback follow and combined lyrics/chords practice views in the desktop app.
-- Android lyrics MVP is planned around local Whisper or an equivalent local runtime when the device capability model supports it.
+- Follow timed lyrics in Lyrics and Both, and the chord timeline in Chords. Show practice controls
+  in a side panel above 1,100 CSS pixels and in a drawer on narrower screens.
+- Show Whisper setup status beside **Generate Lyrics** on Android. One tap starts a cancellable
+  job that downloads or repairs the model when needed, verifies it and transcribes the song.
+  Keep the current transcript on failure or cancellation. Confirm replacement and clearing.
 
 ### Stems
 
@@ -131,7 +141,7 @@ Capo-relative display is a harmonic presentation feature. It should not alter au
 - Also support the 2-stem `htdemucs_ft` model for vocals/instrumental workflows.
 - Store generated stem artifacts as project-local practice assets.
 - Allow practice playback against source audio or generated stems.
-- Keep mobile stems experimental until local acceleration, storage, and native media handling are proven.
+- Separate six sources on supported Android builds, preparing the verified model on first use.
 
 ### Transforms, Preview, and Export
 
@@ -140,8 +150,7 @@ Capo-relative display is a harmonic presentation feature. It should not alter au
 - Generate cached previews for practice before export.
 - Use the dedicated project Export workspace to target one Source Track or Practice Mix at a time.
 - Export the track, selected stems, all stems, or the track with all stems. Desktop multi-file exports
-  can target a folder or ZIP. Android exports exactly one locally readable audio artifact through the native
-  create-document picker and does not expose an encoder, folder, or ZIP workflow.
+  can target a folder or ZIP. Android saves one item through the native create-document picker.
 - Export saved Lyrics or Lyrics + chords as UTF-8 TXT. Desktop can export them alone or in the same ordered
   folder or ZIP batch as audio. Missing lyrics or chords remain visible with a Studio-directed reason.
 - Android offers one WAV, FLAC, MP3, M4A, Lyrics TXT, or Lyrics + chords TXT in one unified choice. The selected Source
@@ -154,7 +163,7 @@ Capo-relative display is a harmonic presentation feature. It should not alter au
 - Document-only exports do not require FFmpeg. Generated TXT is written to the user's destination
   and represented only by local receipt history; TuneForge stores no app-owned copy and does not sync it.
 - On Android, the renderer never sends or persists a destination URI. The system picker owns its fresh
-  provider grant and collision behavior. WAV streams without re-encoding and TXT renders in memory.
+  provider grant and collision behavior. Render the saved audio in the chosen format and TXT in memory.
 - Android creates local `export_mix` receipt history only after nonempty provider readback matches the
   written size and SHA-256. Unsupported readback completes as unverified without a receipt; mismatch,
   cancellation, or restart fails or cancels without a receipt, retry, provider deletion, or stale URI.

@@ -1,8 +1,20 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useProjectViewModelContext } from "./useProjectViewModelContext";
 import { PlaybackWorkspace } from "./PlaybackWorkspace";
 import { ProjectHeader } from "./ProjectHeader";
 import { ProjectWorkspace } from "./ProjectWorkspace";
+
+const DRAWER_QUERY = "(max-width: 1100px)";
+
+function subscribeToLayout(onChange: () => void) {
+  const media = window.matchMedia(DRAWER_QUERY);
+  media.addEventListener("change", onChange);
+  return () => media.removeEventListener("change", onChange);
+}
+
+function useDrawerLayout() {
+  return useSyncExternalStore(subscribeToLayout, () => window.matchMedia(DRAWER_QUERY).matches);
+}
 
 export function ProjectShell() {
   const {
@@ -12,7 +24,7 @@ export function ProjectShell() {
     exportRecoveryNoticeProjectId,
     handleSelectWorkspace,
     isIOSRuntime,
-    isMobileRuntime,
+    actions,
     projectId,
     projectQuery,
     selectedPlaybackArtifact,
@@ -20,7 +32,10 @@ export function ProjectShell() {
   const [practiceControlsOpen, setPracticeControlsOpen] = useState(false);
   const [showExportRecoveryNotice, setShowExportRecoveryNotice] = useState(false);
   const screenRef = useRef<HTMLElement>(null);
-  const mobilePlayback = isMobileRuntime && activeWorkspace === "playback";
+  const narrow = useDrawerLayout();
+  const drawerLayout = narrow || !actions.practiceTimeline;
+  const showDrawerTrigger = drawerLayout && activeWorkspace === "playback";
+  const mobilePlayback = actions.appBar && activeWorkspace === "playback";
   const closePracticeControls = useCallback(() => setPracticeControlsOpen(false), []);
 
   useEffect(() => {
@@ -43,10 +58,10 @@ export function ProjectShell() {
   }, [practiceControlsOpen]);
 
   useEffect(() => {
-    if (!mobilePlayback) {
+    if (!showDrawerTrigger) {
       setPracticeControlsOpen(false);
     }
-  }, [mobilePlayback]);
+  }, [showDrawerTrigger]);
 
   useEffect(() => {
     if (!exportRecoveryNoticeId || exportRecoveryNoticeProjectId !== projectId) {
@@ -88,7 +103,9 @@ export function ProjectShell() {
       className={`screen project-screen project-screen--${activeWorkspace}`}
       ref={screenRef}
     >
-      <ProjectHeader onOpenPracticeControls={() => setPracticeControlsOpen(true)} />
+      <ProjectHeader
+        onOpenPracticeControls={showDrawerTrigger ? () => setPracticeControlsOpen(true) : undefined}
+      />
 
       {!mobilePlayback ? (
         <div className="project-workspace-tabs" role="tablist" aria-label="Project workspace">
@@ -113,7 +130,8 @@ export function ProjectShell() {
         <ProjectWorkspace />
       ) : (
         <PlaybackWorkspace
-          practiceControlsOpen={practiceControlsOpen}
+          drawerLayout={drawerLayout}
+          practiceControlsOpen={drawerLayout && practiceControlsOpen}
           onClosePracticeControls={closePracticeControls}
         />
       )}

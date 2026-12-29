@@ -50,15 +50,12 @@ final class DemucsRunner {
             JSONObject runtime = descriptor(context);
             File executable = executable(context);
             if (!executable.isFile()) return "unavailable";
-            if (!verifyExecutable(executable, runtime)) return "corrupt";
-            ModelAssetDescriptor model = modelDescriptor(context, runtime);
-            return model.verifiedFile(model.cachedFile(context.getFilesDir()))
-                || (bundledModel && model.verifiedBundle(() -> context.getAssets().open(model.bundlePath)))
-                ? "ready" : "download-required";
-        } catch (java.io.FileNotFoundException missing) {
-            return "unavailable";
+            // Admission checks the packaged engine only. run() verifies the executable
+            // and installs or repairs weights with job progress and cancellation.
+            modelDescriptor(context, runtime);
+            return "supported";
         } catch (Exception error) {
-            return "corrupt";
+            return "unavailable";
         }
     }
 

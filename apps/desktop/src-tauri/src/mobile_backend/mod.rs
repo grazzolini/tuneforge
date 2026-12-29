@@ -209,11 +209,32 @@ macro_rules! android_command {
 #[cfg(target_os = "android")]
 static BRIDGE_LANE: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> = std::sync::LazyLock::new(|| std::sync::Arc::new(tokio::sync::Semaphore::new(4)));
 
+#[cfg(any(target_os = "android", test))]
+#[derive(Debug, Serialize)]
+#[serde(tag = "code", content = "details", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum MobileImportError {
+    DuplicateProjectSource { project_id: String, project_name: String },
+    ImportReadFailed,
+    ImportConversionFailed,
+    ImportFailed,
+}
+
+#[cfg(any(target_os = "android", test))]
+impl From<String> for MobileImportError {
+    fn from(_: String) -> Self {
+        // Storage and bridge diagnostics can contain private paths or picker URIs.
+        Self::ImportFailed
+    }
+}
+
 macro_rules! android_blocking_command {
     ($name:ident, $ret:ty $(, $arg:ident : $ty:ty)*) => {
+        android_blocking_command!($name, $ret => String $(, $arg: $ty)*);
+    };
+    ($name:ident, $ret:ty => $err:ty $(, $arg:ident : $ty:ty)*) => {
         #[cfg(target_os = "android")]
         #[tauri::command]
-        pub async fn $name($($arg: $ty,)*) -> Result<$ret, String> {
+        pub async fn $name($($arg: $ty,)*) -> Result<$ret, $err> {
             let permit = BRIDGE_LANE.clone().acquire_owned().await.map_err(|_| "Mobile bridge is unavailable.".to_string())?;
             tauri::async_runtime::spawn_blocking(move || {
                 let _permit = permit;
@@ -243,7 +264,7 @@ macro_rules! ios_command {
 android_blocking_command!(mobile_capabilities, MobileCapabilities, app: tauri::AppHandle);
 android_blocking_command!(mobile_get_health, HealthResponse, app: tauri::AppHandle);
 android_blocking_command!(mobile_list_projects, ProjectsResponse, app: tauri::AppHandle, params: Option<ListProjectsParams>);
-android_blocking_command!(mobile_import_project, ProjectResponse, app: tauri::AppHandle, payload: ProjectImportRequest);
+android_blocking_command!(mobile_import_project, ProjectResponse => MobileImportError, app: tauri::AppHandle, payload: ProjectImportRequest);
 android_blocking_command!(mobile_get_project, ProjectResponse, app: tauri::AppHandle, project_id: String);
 android_blocking_command!(mobile_update_project, ProjectResponse, app: tauri::AppHandle, project_id: String, payload: ProjectUpdateRequest);
 android_blocking_command!(mobile_delete_project, DeleteResponse, app: tauri::AppHandle, project_id: String);

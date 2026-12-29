@@ -64,8 +64,12 @@ fn backend_base_url(runtime: State<'_, BackendRuntime>) -> String {
 }
 
 #[tauri::command]
-fn read_settings_snapshot_file(app: AppHandle) -> Result<Option<String>, String> {
-    file_dialog_scope::read_user_selected_json_file(&app, "Import Settings Snapshot")
+async fn read_settings_snapshot_file(app: AppHandle) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        file_dialog_scope::read_user_selected_json_file(&app, "Import Settings Snapshot")
+    })
+    .await
+    .map_err(|_| "The settings picker stopped unexpectedly.".to_owned())?
 }
 
 #[tauri::command]

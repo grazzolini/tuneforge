@@ -1018,6 +1018,27 @@ describe("project export workspace", () => {
     expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
   });
 
+  it("uses the desktop save dialog even when the selection is limited to one item", async () => {
+    const user = userEvent.setup();
+    installExportArtifacts();
+    mockGetExportCapabilities.mockResolvedValue({
+      capabilities: {
+        platform: "desktop",
+        formats: [{ id: "wav", available: true, reason: null }],
+        destinations: [{ id: "single_file", available: true, reason: null }],
+        max_artifact_count: 1,
+      },
+    });
+    mockSave.mockResolvedValueOnce("/tmp/lyrics.txt");
+    renderApp(["/projects/proj_123"]);
+    await openExportPanel(user);
+    await user.click(await screen.findByRole("radio", { name: "Lyrics" }));
+    expect(screen.queryByRole("button", { name: "ZIP" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Choose destination" }));
+    expect(mockSave).toHaveBeenCalledWith(expect.objectContaining({ defaultPath: "Demo Song - Lyrics.txt" }));
+    expect(screen.getByText("/tmp/lyrics.txt")).toBeVisible();
+  });
+
   it("uses one Android file choice, keeps chord context separate, and submits without a destination", async () => {
     const user = userEvent.setup();
     installExportArtifacts();
@@ -1075,8 +1096,8 @@ describe("project export workspace", () => {
     expect(within(fileGroup).getAllByRole("radio")).toHaveLength(7);
     expect(screen.queryByRole("group", { name: "Quick selections" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "File" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByRole("button", { name: "Folder" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "ZIP" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Folder" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "ZIP" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Choose destination" })).not.toBeInTheDocument();
     expect(screen.getByLabelText("File format")).toHaveValue("wav");
     await user.selectOptions(screen.getByLabelText("File format"), "m4a");
